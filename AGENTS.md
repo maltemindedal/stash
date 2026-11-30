@@ -29,7 +29,7 @@ for t in darwin/amd64 darwin/arm64 windows/amd64; do CGO_ENABLED=0 GOOS=${t%/*} 
 
 - Standard library only, in code and tests: lint (`depguard` in `.golangci.yml`) fails any import outside the standard library and this module. `go.mod` has no `require` block and there is no `go.sum`; lint does not check that, review does. Reach for `syscall` and the standard library instead, as the epoll/kqueue pollers do (PR #36 rejected `golang.org/x/sys`).
 - Write Go 1.21. Loop variables are shared across iterations even on new toolchains, so copy one before a closure or goroutine captures it, as `newSequencer` in `internal/command/sequencer.go` does. Raising the floor is its own change, decided by the owner, with no `toolchain` line.
-- Generic skills are installed globally: never vendor them into `.agents/skills/` or add a `skills-lock.json` (removed twice, last in f6e2ace). `.agents/skills/` holds only skills written for this repo, today `verify-stash`. The per-repo settings skills read are `## Agent skills` below and `docs/agents/`.
+- Generic skills are installed globally: never vendor them into `.agents/skills/` or add a `skills-lock.json` (removed twice, last in f6e2ace). `.agents/skills/` holds only skills written for this repo, today `verify-stash`, and is the canonical copy that Codex and other agents read. Claude Code loads project skills only from `.claude/skills/`, so each skill also has a relative symlink there, `.claude/skills/<name>` -> `../../.agents/skills/<name>`. A new skill needs both; `test/agent_skills_test.go` fails without the link. The per-repo settings skills read are `## Agent skills` below and `docs/agents/`.
 - Unsupported input fails explicitly: an unrecognized modifier returns `ERR syntax error`. Wire errors use Redis's exact text through the `Err*` sentinels and `newRESPError` in `internal/command/executor.go`. Go errors start with their package (`"aof: ..."`, `"server: ..."`).
 - Storage operations go through `readKey`, `mutateKey` (told whether the write shrinks or may grow its key), `mutateString` (INCR, SETBIT, PFADD), `replaceKey` (SET) or `deleteKeys` (DEL of several keys) in `internal/storage/shard.go`, which own locking, expiry and memory accounting. A callback keeps no reference to the value or its memory after it returns: returning internal slices and mutating shared buffers were repeat review findings.
 - Before changing any lock, read the header of `internal/command/sequencer.go` and the docs of the storage primitives in `internal/storage/shard.go`. Locks are taken in the order sequencer gate, write stripes ascending, shards ascending; a write's command frames are recorded (`record.Recorder`) after the shard locks are released and before the stripes are, taking the AOF writer's lock and then the Master's (`replication.Master`), never together. Under its lock the Master pushes to each Replica's `Output`, and calls its dropped handler only after releasing it. Nothing waits for another request while holding the gate or a stripe, and no shard lock is held while calling a `storage.Changes` or taking `waiters.mu`.
@@ -80,16 +80,9 @@ The code is the source of truth: when docs and behavior disagree, fix the docs. 
 - Durability, performance or security work: PR #36's body (`gh pr view 36`) records decisions D1 to D20, the deferred list, and "Measured and rejected (do not redo)".
 - Adding a doc: give it a row in `docs/README.md`.
 
-## Cursor Cloud specific instructions
-
-`.cursor/environment.json` runs `.cursor/install.sh` when a Cloud Agent starts.
-
-- The image must provide Go >= 1.21 (older go ignores `GOTOOLCHAIN`), `gcc` (for `go test -race`), `python3` (the verify skill's RESP client), `curl` and `git`. `install.sh` stops if any is missing.
-- `install.sh` installs golangci-lint into `/usr/local/bin` at the version `.github/workflows/ci.yml` pins, through the installer at that tag on raw.githubusercontent.com. It downloads the floor toolchain named by `floor=` in `scripts/gate.sh` through `GOTOOLCHAIN`, into the module cache under `$HOME/go`, and checks that `go env GOVERSION` reports it. `scripts/pins.sh` reads both pins, for `install.sh` and `gate.sh` alike; do not copy the versions anywhere else.
-- No services are needed: the verify skill starts and stops its own server.
-- `.agents/skills/verify-stash/scripts/verify.sh all` is the gate. Read its exit status.
-
 ## Agent skills
+
+Skills live in `.agents/skills/<name>/`, with a symlink per skill in `.claude/skills/` for Claude Code (see Conventions).
 
 ### Verification
 
