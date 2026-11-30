@@ -1,7 +1,7 @@
 # shellcheck shell=bash
-# Sourced by scripts/gate.sh and .cursor/install.sh so both read the pins the same
-# way. Run from the repo root. Each function prints the value, or names the problem
-# on stderr and returns 1.
+# Sourced by scripts/gate.sh and .agents/skills/verify-stash/scripts/verify.sh so
+# both read the pins the same way. Run from the repo root. Each function prints the
+# value, or names the problem on stderr and returns 1.
 
 pins_say() {
   printf '%s: %s\n' "${pins_prefix:-pins}" "$*" >&2
@@ -22,24 +22,6 @@ pinned_lint_version() {
       return 1
       ;;
   esac
-}
-
-# The floor toolchain from the one `floor=goX.Y.Z` line in scripts/gate.sh. The line
-# must be exactly that: a trailing comment or a second assignment is rejected.
-pinned_floor() {
-  local lines
-  lines="$(grep -E '^floor=' scripts/gate.sh || true)"
-  case "$lines" in
-    *$'\n'*)
-      pins_say "more than one floor= line in scripts/gate.sh"
-      return 1
-      ;;
-  esac
-  if ! printf '%s\n' "$lines" | grep -qE '^floor=go[0-9]+\.[0-9]+\.[0-9]+$'; then
-    pins_say "scripts/gate.sh needs one line floor=goX.Y.Z with nothing after it; found '${lines}'"
-    return 1
-  fi
-  printf '%s\n' "${lines#floor=}"
 }
 
 # Exit 0 when the go on PATH is 1.21 or newer. Older go ignores GOTOOLCHAIN, so it
