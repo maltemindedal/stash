@@ -424,3 +424,16 @@ func TestLoadReaderStringsAcrossAllocationBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestLoaderSkipsExplicitEpochExpiriesAndKeepsPersistentKeys(t *testing.T) {
+	value := rawString([]byte("v"))
+	payload := buildRDBPayload(
+		expiringStringEntrySeconds(0, rawString([]byte("seconds")), value),
+		expiringStringEntryMillis(0, rawString([]byte("millis")), value),
+		stringEntry(rawString([]byte("persistent")), value),
+	)
+	stats, err := loadReaderAt(bytes.NewReader(payload), storage.NewStore(), func() int64 { return 0 })
+	if err != nil || stats != (Stats{LoadedKeys: 1, SkippedExpiredKeys: 2}) {
+		t.Fatalf("load at epoch = %+v, %v, want one loaded and two expired", stats, err)
+	}
+}

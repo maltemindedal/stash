@@ -24,6 +24,12 @@
     "test": "TestRepairingATornFirstCommandKeepsTheRDBSeedOut"
   },
   {
+    "id": "REC-05",
+    "rule": "Epoch-expired keys stay absent after an RDB import and AOF restart",
+    "package": "test",
+    "test": "TestEpochExpiredKeysStayAbsentAfterSeedingTheAppendOnlyFile"
+  },
+  {
     "id": "FILE-01",
     "rule": "The AOF and snapshots have distinct destinations",
     "package": "internal/server",

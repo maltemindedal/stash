@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/maltemindedal/stash/internal/config"
 	stashlogger "github.com/maltemindedal/stash/internal/logger"
 	"github.com/maltemindedal/stash/internal/protocol"
 	"github.com/maltemindedal/stash/internal/rdb"
@@ -147,4 +148,28 @@ func encodeTestLength(length uint64) []byte {
 	raw[0] = 0x80
 	binary.BigEndian.PutUint32(raw[1:], uint32(length))
 	return raw
+}
+
+func TestEpochExpiredKeysStayAbsentAfterSeedingTheAppendOnlyFile(t *testing.T) {
+	forEachNetworkingMode(t, defaultTestConfig(), func(t *testing.T, cfg config.Config) {
+		cfg.RDBPath = writeTempRDBFile(t, buildTestRDB(
+			testExpiringMillisEntry(0, []byte("gone"), []byte("old")),
+			testStringEntry([]byte("live"), []byte("value")),
+		))
+		cfg.AOFPath = filepath.Join(t.TempDir(), "seed.aof")
+		check := func() {
+			t.Helper()
+			addr, stop, errCh := startTestServer(t, cfg)
+			defer func() {
+				stop()
+				waitForServerStop(t, errCh)
+			}()
+			conn, parser := dialClient(t, addr)
+			assertCommandResponse(t, conn, parser, protocol.BulkString{Null: true}, "GET", "gone")
+			assertCommandResponse(t, conn, parser, protocol.BulkString{Data: []byte("value")}, "GET", "live")
+		}
+		check()
+		cfg.RDBPath = ""
+		check()
+	})
 }

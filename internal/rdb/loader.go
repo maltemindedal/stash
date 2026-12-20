@@ -227,7 +227,7 @@ func (l *loader) readExpiringEntry(opcodeName string, expiresAt int64) error {
 		return fmt.Errorf("read value type after %s: %w", opcodeName, err)
 	}
 
-	return l.readEntry(valueType, expiresAt)
+	return l.readEntry(valueType, expiresAt, true)
 }
 
 func (l *loader) consumeEOF() error {
@@ -244,7 +244,7 @@ func (l *loader) readValueMarker(marker byte) error {
 		return fmt.Errorf("%w: 0x%X", ErrUnsupportedOpcode, marker)
 	}
 
-	return l.readEntry(marker, 0)
+	return l.readEntry(marker, 0, false)
 }
 
 func validatedExpiryMillis(expiresAtMillis uint64) (int64, error) {
@@ -255,7 +255,7 @@ func validatedExpiryMillis(expiresAtMillis uint64) (int64, error) {
 	return int64(expiresAtMillis), nil
 }
 
-func (l *loader) readEntry(valueType byte, expiresAt int64) error {
+func (l *loader) readEntry(valueType byte, expiresAt int64, hasExpiry bool) error {
 	if valueType != valueTypeString {
 		return fmt.Errorf("%w: %d", ErrUnsupportedValueType, valueType)
 	}
@@ -269,7 +269,7 @@ func (l *loader) readEntry(valueType byte, expiresAt int64) error {
 		return fmt.Errorf("read string value: %w", err)
 	}
 
-	if expiresAt > 0 && expiresAt <= l.nowMilli() {
+	if hasExpiry && expiresAt <= l.nowMilli() {
 		l.stats.SkippedExpiredKeys++
 		return nil
 	}

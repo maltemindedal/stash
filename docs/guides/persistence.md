@@ -104,6 +104,8 @@ go run ./cmd/stash --dump ""
 
 Stash writes a snapshot only during a **graceful** shutdown triggered by `SIGINT` or `SIGTERM`. A second signal during shutdown ends the process at once, so it writes no snapshot either. A `SIGKILL` or crash produces no snapshot. Use `--aof` to recover commands from the log after a crash. The sync policy and disk health determine which commands reach stable storage.
 
+An explicit expiry of zero seconds or milliseconds means the key expired at the Unix epoch. Stash skips it during loading and leaves it out of any AOF seeded from the snapshot. Only an entry without an expiry marker is persistent.
+
 Loading is stricter than writing. A snapshot write skips the keys it cannot encode and logs how many, because it can still enumerate them. A load cannot skip a value it cannot parse, so startup fails, rather than loading part of the file, when the file selects a database other than `0`, holds a non-string value, or uses an unsupported opcode.
 
 ## Repairing a corrupt append-only file
