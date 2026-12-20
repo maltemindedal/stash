@@ -56,11 +56,15 @@ level=INFO msg="AOF detected, skipping RDB startup load" aof_path=appendonly.aof
 
 This avoids replaying a stale snapshot over a newer command log.
 
-When the AOF file is missing or empty, Stash loads the RDB snapshot instead. If the snapshot loads any keys, Stash writes them into the AOF before it accepts clients, so they survive later restarts even though every later start skips the RDB snapshot. Each string key with a TTL is written as `SET key value PXAT <deadline>`, keeping the deadline the snapshot gave it. The server logs the step:
+A completed rewrite of an empty keyspace writes a single `PING` command. It changes no keys on replay and keeps the file non-empty so a restart cannot restore a stale RDB seed. This also applies when all keys expired before the rewrite.
+
+When the AOF file is missing or zero bytes long, Stash loads the RDB snapshot instead. If the snapshot loads any keys, Stash writes them into the AOF before it accepts clients, so they survive later restarts even though every later start skips the RDB snapshot. Each string key with a TTL is written as `SET key value PXAT <deadline>`, keeping the deadline the snapshot gave it. The server logs the step:
 
 ```
 level=INFO msg="seeded append-only file from RDB snapshot" path=appendonly.aof written_keys=1204 duration=3.1ms
 ```
+
+After a successful import, remove `--rdb` from the startup flags if you do not want that fallback. Older releases could rewrite an empty keyspace to zero bytes. Such a file is indistinguishable from an unused AOF or a truncated log. Verify the intended state against a backup before restarting with a seed.
 
 The keys are written the way `BGREWRITEAOF` writes its file: to a temporary file `appendonly.aof.seed-*` beside the AOF, which is fsynced and then renamed over the AOF, after which the directory is fsynced. A crash at any point leaves the AOF either as it was, so the next start loads the RDB snapshot again, or complete. A crash before the rename can leave the temporary file behind, which is safe to delete.
 

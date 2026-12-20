@@ -135,7 +135,7 @@ Current responsibilities:
 - provide a non-blocking connection state machine that buffers reads, parses complete requests, buffers responses, and flushes output incrementally
 - optionally serve all clients from one event-loop goroutine driven by OS readiness notifications (`--event-loop`), dispatching readable and writable sockets through per-connection state machines
 - maintain an active connection registry for shutdown
-- load startup persistence (RDB and/or AOF) before accepting TCP connections, and write the keys an RDB snapshot loaded into a missing or empty AOF before opening it, since every later start loads the AOF and skips the RDB snapshot
+- load startup persistence (RDB and/or AOF) before accepting TCP connections, and preserve an empty rewritten AOF image with a replayable `PING` and write the keys an RDB snapshot loaded into a missing or zero-byte AOF before opening it, since every later start loads the AOF and skips the RDB snapshot
 - append a `DEL` of the keys the startup `--maxmemory` pass evicts to the AOF, fsynced, before accepting TCP connections, and refuse to start if that append fails
 - build the `record.Recorder`, give it the AOF writer once the file is open and the `replication.Master` as its stream, and pass it to the executor, which records each write through it, a Background unit's `DEL`s included, as the server's own writes
 - maintain monitor and slowlog registries for operational visibility

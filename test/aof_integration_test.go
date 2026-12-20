@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -378,6 +379,31 @@ func TestServerRejectsInvalidReplicaConfigBeforeOpeningAOF(t *testing.T) {
 	if _, statErr := os.Stat(aofPath); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("Stat(%q) error = %v, want file not created", aofPath, statErr)
 	}
+}
+
+func TestAnEmptyRewriteDoesNotLoadTheSeedAgain(t *testing.T) {
+	forEachNetworkingMode(t, defaultTestConfig(), func(t *testing.T, base config.Config) {
+		cfg := aofConfig(base, filepath.Join(t.TempDir(), "empty.aof"))
+		cfg.RDBPath = writeTempRDBFile(t, buildTestRDB(
+			selectTestDB(0), testStringEntry([]byte("seed"), []byte("old")),
+		))
+		var logs synchronizedBuffer
+		addr, stop, errCh := startTestServerWithLogger(t, cfg, slog.New(slog.NewTextHandler(&logs, nil)))
+		defer stop()
+		conn, parser := dialClient(t, addr)
+		assertCommandResponse(t, conn, parser, protocol.Integer{Value: 1}, "DEL", "seed")
+		assertCommandResponse(t, conn, parser, protocol.SimpleString{Value: "Background append only file rewriting started"}, "BGREWRITEAOF")
+		waitForLogFragments(t, &logs, 5*time.Second, "completed append-only file rewrite")
+		closeTestResource(t, conn)
+		stop()
+		waitForServerStop(t, errCh)
+
+		for restart := 1; restart <= 2; restart++ {
+			if live := liveKeysAfterStart(t, cfg, []string{"seed"}); len(live) != 0 {
+				t.Fatalf("restart %d restored deleted keys %v", restart, live)
+			}
+		}
+	})
 }
 
 func TestServerBGRewriteAOFCompactsAndReloads(t *testing.T) {
