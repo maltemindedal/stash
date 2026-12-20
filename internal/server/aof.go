@@ -48,6 +48,9 @@ func (s *Server) initializePersistence(ctx context.Context) error {
 		return err
 	}
 
+	if err := s.checkPersistencePaths(); err != nil {
+		return err
+	}
 	policy, err := aof.ParsePolicy(s.cfg.AppendFsync)
 	if err != nil {
 		return fmt.Errorf("server: parse appendfsync policy %q: %w", s.cfg.AppendFsync, err)

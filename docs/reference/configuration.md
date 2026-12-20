@@ -85,6 +85,10 @@ Supported on Linux (`epoll`) and macOS (`kqueue`). Every other platform, includi
 
 In event-loop mode, commands execute inline on the loop goroutine. `BLPOP` on an empty list and `WAIT` for pending replica acknowledgements return an explicit error instead of stalling every connection. Immediately satisfiable forms of both commands still succeed.
 
+## Persistence paths
+
+Use separate files for the AOF and snapshots. Before loading or repairing either file, the server refuses an `--aof` path that aliases `--dump` or `--rdb`. It checks existing file identities and resolves symbolic links for missing targets. On macOS and Windows it compares missing names without regard to case. The two RDB flags may use the same path. Set `--dump ""` to disable the default shutdown snapshot.
+
 ## Startup validation
 
 The server exits with status `2` and writes to stderr when:

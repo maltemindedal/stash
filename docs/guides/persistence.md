@@ -11,6 +11,8 @@ Stash offers two persistence mechanisms with different coverage. Choose based on
 
 The AOF preserves all supported data types. RDB provides a fast string-only snapshot for startup and the replication handshake. It omits lists, hashes, sets, sorted sets, and streams, and logs the number of skipped keys.
 
+Give the AOF a dedicated path. Startup rejects an AOF that shares a file with `--rdb` or `--dump`, including the default `dump.rdb`. Otherwise shutdown could replace the command log with a string-only snapshot. You can still load and save the same RDB file. Use a private directory and stable paths throughout the run. The startup check cannot prevent another process changing links later.
+
 ## Enable the append-only file
 
 ```bash
