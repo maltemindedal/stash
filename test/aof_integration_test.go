@@ -833,10 +833,12 @@ func TestKeysEvictedAtStartupStayEvictedAfterARestart(t *testing.T) {
 			{name: "50 keys from the AOF", keys: 50, maxMemory: 2000, minEvicted: 30},
 			// About 2,870 evicted keys, more than two DELs may name.
 			{name: "3000 keys from the AOF", keys: 3000, maxMemory: 20000, minEvicted: 2*keysPerDEL + 1},
-			{name: "200 keys an RDB snapshot writes into the AOF", keys: 200, maxMemory: 6000, minEvicted: 140},
+			{name: "200 keys an RDB snapshot writes into the AOF", keys: 200, maxMemory: 6000, minEvicted: 140, fromRDB: true},
 		}
 
+		var testedRDB bool
 		for _, tt := range tests {
+			testedRDB = testedRDB || tt.fromRDB
 			t.Run(tt.name, func(t *testing.T) {
 				for _, policy := range []string{"always", "everysec", "no"} {
 					t.Run("appendfsync "+policy, func(t *testing.T) {
@@ -850,6 +852,9 @@ func TestKeysEvictedAtStartupStayEvictedAfterARestart(t *testing.T) {
 								parts = append(parts, testStringEntry([]byte(key), []byte(evictableValue)))
 							}
 							cfg.RDBPath = writeTempRDBFile(t, buildTestRDB(parts...))
+							if _, err := os.Stat(aofPath); !errors.Is(err, os.ErrNotExist) {
+								t.Fatalf("want a missing AOF before importing the RDB, got %v", err)
+							}
 						} else {
 							writeSetsAOF(t, aofPath, keys)
 						}
@@ -886,6 +891,9 @@ func TestKeysEvictedAtStartupStayEvictedAfterARestart(t *testing.T) {
 					})
 				}
 			})
+		}
+		if !testedRDB {
+			t.Fatal("startup eviction cases never import an RDB snapshot")
 		}
 	})
 }
