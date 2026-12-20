@@ -10,8 +10,8 @@ import (
 func pfAddForTest(t *testing.T, store *Store, key string, elements [][]byte) (int64, error) {
 	t.Helper()
 
-	changed, err := store.PFAdd(nil, key, elements)
-	return changed, err
+	changed, err := store.PFAdd(nil, key, elements, AllowCreate)
+	return changed.Value, err
 }
 
 func TestStoreHyperLogLogBehavior(t *testing.T) {

@@ -61,6 +61,8 @@ What Stash refuses, as soon as the part of the request that shows it has arrived
 | `GETBIT <key> <offset>` | – | – |
 | `BITCOUNT <key> [start end]` | – | – |
 
+`SETBIT` keeps the deadline of a live string. See [expiry and replay](../guides/persistence.md#what-ttls-do-across-a-restart).
+
 Bitmap commands operate on string values and enforce Redis-compatible offsets up to `2^32 - 1`. `BITCOUNT` takes either no range or both range bounds.
 
 ## HyperLogLog
@@ -70,7 +72,7 @@ Bitmap commands operate on string values and enforce Redis-compatible offsets up
 | `PFADD <key> [element ...]` | yes | yes |
 | `PFCOUNT <key> [key ...]` | – | – |
 
-Registers are a fixed-size approximate cardinality structure stored as a string value.
+Registers are a fixed-size approximate cardinality structure stored as a string value. `PFADD` keeps its [deadline on replay](../guides/persistence.md#what-ttls-do-across-a-restart) when updating a live expiring value.
 
 ## Hashes
 

@@ -500,12 +500,13 @@ func (e *Executor) handleSetBit(ctx context.Context, request *Request) (protocol
 	}
 
 	key := string(request.Args[0])
-	previous, err := e.store.SetBit(&request.effects, key, offset, bit)
+	result, err := e.store.SetBit(&request.effects, key, offset, bit, request.patchCondition)
 	if err != nil {
 		return nil, storageCommandError(err)
 	}
 
-	return protocol.Integer{Value: previous}, nil
+	request.effects.stringResult = result
+	return protocol.Integer{Value: result.Value}, nil
 }
 
 func (e *Executor) handleGetBit(_ context.Context, request *Request) (protocol.Value, error) {
@@ -552,12 +553,13 @@ func (e *Executor) handlePFAdd(ctx context.Context, request *Request) (protocol.
 	}
 
 	key := string(request.Args[0])
-	changed, err := e.store.PFAdd(&request.effects, key, request.Args[1:])
+	result, err := e.store.PFAdd(&request.effects, key, request.Args[1:], request.patchCondition)
 	if err != nil {
 		return nil, storageCommandError(err)
 	}
 
-	return protocol.Integer{Value: changed}, nil
+	request.effects.stringResult = result
+	return protocol.Integer{Value: result.Value}, nil
 }
 
 func (e *Executor) handlePFCount(_ context.Context, request *Request) (protocol.Value, error) {
@@ -609,7 +611,7 @@ func (e *Executor) handleIncr(ctx context.Context, request *Request) (protocol.V
 		return nil, storageCommandError(err)
 	}
 
-	request.effects.increment = result
+	request.effects.stringResult = result
 	return protocol.Integer{Value: result.Value}, nil
 }
 

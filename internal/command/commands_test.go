@@ -1,6 +1,7 @@
 package command
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -717,6 +718,64 @@ func TestExecutorExecute(t *testing.T) {
 
 			value, err := executor.Execute(clientContext(executor), tt.request)
 			tt.assert(t, value, err)
+		})
+	}
+}
+
+func TestOnlyLiveExpiringStringsReceiveRecordedPatches(t *testing.T) {
+	for _, name := range []string{"SETBIT", "PFADD"} {
+		t.Run(name, func(t *testing.T) {
+			e := newTestExecutor()
+			ctx := clientContext(e)
+			value := []byte("a")
+			args := []string{"k", "8", "1"}
+			if name == "PFADD" {
+				if _, err := e.Execute(ctx, requestValue("PFADD", "source", "one")); err != nil {
+					t.Fatal(err)
+				}
+				var err error
+				value, _, err = e.store.Get("source")
+				if err != nil {
+					t.Fatal(err)
+				}
+				args = []string{"k", "two"}
+			}
+			deadline := time.Now().Add(time.Hour).UnixMilli()
+			if err := e.store.Set(nil, "k", value, deadline); err != nil {
+				t.Fatal(err)
+			}
+			frame := requestValue(append([]string{name + ".IFTTL"}, args...)...)
+			result, err := handle(ctx, e, requestValue(append([]string{name}, args...)...), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, dest := range []record.Dest{record.ToAOF, record.ToReplicas} {
+				assertPropagationFrames(t, result.Write.Frames(dest), frame)
+			}
+			want, _, err := e.store.Get("k")
+			if err != nil || bytes.Equal(value, want) {
+				t.Fatalf("expected a changed value, error = %v", err)
+			}
+			if _, err := handle(ctx, e, frame, true); err == nil || !strings.Contains(err.Error(), "unknown command") {
+				t.Fatalf("internal patch from client: %v", err)
+			}
+			for _, origin := range []record.Origin{record.OriginReplay, record.OriginMaster} {
+				for _, d := range []int64{deadline, 1, 0} {
+					if err := e.store.Set(nil, "k", value, d); err != nil {
+						t.Fatal(err)
+					}
+					replayed, err := handle(withOrigin(context.Background(), origin), e, frame, false)
+					if err != nil {
+						t.Fatal(err)
+					}
+					// Even a late replica must never log an unconditional write.
+					assertPropagationFrames(t, replayed.Write.Frames(record.ToAOF), frame)
+					got, live, err := e.store.Get("k")
+					if err != nil || live != (d != 1) || (d == deadline && !bytes.Equal(got, want)) || (d == 0 && !bytes.Equal(got, value)) {
+						t.Fatalf("origin %v, deadline %d: unexpected state, live = %v, err = %v", origin, d, live, err)
+					}
+				}
+			}
 		})
 	}
 }

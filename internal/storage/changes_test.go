@@ -68,8 +68,8 @@ var storeWrites = []struct {
 	unchanged bool
 }{
 	{name: "Set", write: func(s *Store, c Changes) error { err := s.Set(c, "k", []byte("v"), 0); return err }},
-	{name: "SetBit", write: func(s *Store, c Changes) error { _, err := s.SetBit(c, "k", 7, 1); return err }},
-	{name: "PFAdd", write: func(s *Store, c Changes) error { _, err := s.PFAdd(c, "k", bytesOf("a")); return err }},
+	{name: "SetBit", write: func(s *Store, c Changes) error { _, err := s.SetBit(c, "k", 7, 1, AllowCreate); return err }},
+	{name: "PFAdd", write: func(s *Store, c Changes) error { _, err := s.PFAdd(c, "k", bytesOf("a"), AllowCreate); return err }},
 	{name: "Increment", write: func(s *Store, c Changes) error { _, err := s.Increment(c, "k"); return err }},
 	{name: "LeftPush", write: func(s *Store, c Changes) error { _, err := s.LeftPush(c, "k", bytesOf("a")); return err }},
 	{name: "RightPush", write: func(s *Store, c Changes) error { _, err := s.RightPush(c, "k", bytesOf("a")); return err }},

@@ -100,10 +100,10 @@ func TestUsedMemoryCounterStaysExact(t *testing.T) {
 					_, _ = store.XAdd(nil, key, "*", [][]byte{[]byte("f"), []byte("v")})
 				case 13:
 					desc = "SetBit"
-					_, _ = store.SetBit(nil, key, int64(rng.Intn(4096)), int64(rng.Intn(2)))
+					_, _ = store.SetBit(nil, key, int64(rng.Intn(4096)), int64(rng.Intn(2)), AllowCreate)
 				case 14:
 					desc = "PFAdd"
-					_, _ = store.PFAdd(nil, key, members())
+					_, _ = store.PFAdd(nil, key, members(), AllowCreate)
 				case 15:
 					desc = "HSet"
 					_, _ = store.HSet(nil, key, []HashFieldValue{{Field: string(member()), Value: []byte("hv")}})

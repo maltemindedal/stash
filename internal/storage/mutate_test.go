@@ -207,14 +207,23 @@ func growingWrites() []growingWrite {
 	}
 	setbit := func(offset, bit int64) func(*Store, string) (string, []string, error) {
 		return func(s *Store, key string) (string, []string, error) {
-			return reply(func(c Changes) (int64, error) { return s.SetBit(c, key, offset, bit) })
+			return reply(func(c Changes) (int64, error) {
+				result, err := s.SetBit(c, key, offset, bit, AllowCreate)
+				return result.Value, err
+			})
 		}
 	}
 	pfadd := func(elements ...string) func(*Store, string) error {
-		return func(s *Store, key string) error { _, err := s.PFAdd(nil, key, bulks(elements...)); return err }
+		return func(s *Store, key string) error {
+			_, err := s.PFAdd(nil, key, bulks(elements...), AllowCreate)
+			return err
+		}
 	}
 	pfaddX := func(s *Store, key string) (string, []string, error) {
-		return reply(func(c Changes) (int64, error) { return s.PFAdd(c, key, bulks("x")) })
+		return reply(func(c Changes) (int64, error) {
+			result, err := s.PFAdd(c, key, bulks("x"), AllowCreate)
+			return result.Value, err
+		})
 	}
 
 	return []growingWrite{
@@ -749,12 +758,12 @@ func TestAStringEditedInPlaceLeavesWhatWasReadBeforeAsItWas(t *testing.T) {
 		{
 			name:  "SETBIT within the string",
 			setup: func(s *Store) error { err := s.Set(nil, key, []byte("a"), 0); return err },
-			write: func(s *Store) error { _, err := s.SetBit(nil, key, 7, 0); return err },
+			write: func(s *Store) error { _, err := s.SetBit(nil, key, 7, 0, AllowCreate); return err },
 		},
 		{
 			name:  "PFADD",
-			setup: func(s *Store) error { _, err := s.PFAdd(nil, key, [][]byte{[]byte("a")}); return err },
-			write: func(s *Store) error { _, err := s.PFAdd(nil, key, [][]byte{[]byte("b")}); return err },
+			setup: func(s *Store) error { _, err := s.PFAdd(nil, key, [][]byte{[]byte("a")}, AllowCreate); return err },
+			write: func(s *Store) error { _, err := s.PFAdd(nil, key, [][]byte{[]byte("b")}, AllowCreate); return err },
 		},
 	}
 

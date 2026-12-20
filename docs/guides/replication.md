@@ -115,7 +115,11 @@ In `--event-loop` mode, `WAIT` returns an error if it would have to block. Comma
 
 ## What gets replicated
 
-The stream carries changes to state. When an increment keeps a live counter’s TTL, the master sends `SET key result PXAT deadline`. This preserves the deadline even if the replica processes the frame after expiry. For `SETBIT` and `PFADD`, see [expiry limitations](persistence.md#what-ttls-do-across-a-restart). Two commands have different replication and persistence rules.
+The stream carries changes to state. When an increment keeps a live counter’s TTL, the master sends `SET key result PXAT deadline`. This preserves the deadline even if the replica processes the frame after expiry. When `SETBIT` or `PFADD` keeps a TTL, the master sends an internal `SETBIT.IFTTL` or `PFADD.IFTTL` frame. The replica applies it only to a live expiring value and keeps the condition in its own AOF even if it skipped the update. A replica with a missing or divergent base cannot reconstruct it from this change.
+
+Upgrade replicas before their master. Older replicas cannot process conditional frames. See the [version and rollback notes](persistence.md#what-ttls-do-across-a-restart).
+
+Two commands have different replication and persistence rules.
 
 - **`PUBLISH` is replicated but not persisted.** It mutates no durable state, but subscribers connected to a replica should still receive the message.
 - **`XADD` is persisted but not replicated.** Stream writes reach the AOF but are not currently forwarded.

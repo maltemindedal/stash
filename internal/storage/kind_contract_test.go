@@ -74,7 +74,7 @@ func kindFixtures() []kindFixture {
 		many[i] = "item-" + strconv.Itoa(i)
 		manyPairs = append(manyPairs, many[i], "v")
 	}
-	setBit := func(s *Store) error { _, err := s.SetBit(nil, kindFixtureKey, 7, 1); return err }
+	setBit := func(s *Store) error { _, err := s.SetBit(nil, kindFixtureKey, 7, 1, AllowCreate); return err }
 	rpush := func(s *Store) error { _, err := s.RightPush(nil, kindFixtureKey, bulk("z")); return err }
 	xadd := func(s *Store) error { _, err := s.XAdd(nil, kindFixtureKey, "2-0", bulk("f", "v")); return err }
 
