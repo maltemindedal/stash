@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc64"
 	"os"
 	"path/filepath"
 	"sort"
@@ -19,10 +20,14 @@ var syncDir = persistence.SyncParent
 var emptySnapshot = func() []byte {
 	payload := make([]byte, 0, len(fileHeader)+1+8)
 	payload = append(payload, fileHeader...)
-	payload = append(payload, opcodeEOF)
-	payload = append(payload, make([]byte, 8)...)
-	return payload
+	return finishSnapshot(payload)
 }()
+
+func finishSnapshot(payload []byte) []byte {
+	payload = append(payload, opcodeEOF)
+	sum := ^crc64.Update(^uint64(0), redisCRC, payload)
+	return binary.LittleEndian.AppendUint64(payload, sum)
+}
 
 var (
 	renameFile = os.Rename
@@ -77,9 +82,7 @@ func BuildSnapshot(entries []storage.StringSnapshotEntry) ([]byte, SnapshotStats
 		stats.WrittenKeys++
 	}
 
-	payload = append(payload, opcodeEOF)
-	payload = append(payload, make([]byte, 8)...)
-	return payload, stats
+	return finishSnapshot(payload), stats
 }
 
 // SnapshotSize returns the length of the payload BuildSnapshot encodes from

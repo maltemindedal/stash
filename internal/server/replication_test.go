@@ -16,6 +16,7 @@ import (
 
 	"github.com/maltemindedal/stash/internal/config"
 	"github.com/maltemindedal/stash/internal/protocol"
+	"github.com/maltemindedal/stash/internal/rdb"
 	"github.com/maltemindedal/stash/internal/record"
 	"github.com/maltemindedal/stash/internal/replication"
 	"github.com/maltemindedal/stash/internal/server/output"
@@ -369,5 +370,22 @@ func TestAClientWithNoOutputIsAClosedConnectionToTheMaster(t *testing.T) {
 	}
 	if err := out.Err(); !errors.Is(err, net.ErrClosed) {
 		t.Fatalf("Err() = %v, want a closed connection's", err)
+	}
+}
+
+func TestACorruptFullResyncLeavesTheReplicaKeyspaceIntact(t *testing.T) {
+	store := storage.NewStore()
+	if err := store.Set(nil, "k", []byte("original"), 0); err != nil {
+		t.Fatal(err)
+	}
+	srv := newTestServer(t, config.Default(), slog.New(slog.NewTextHandler(io.Discard, nil)), store, nil)
+	payload, _ := rdb.BuildSnapshot([]storage.StringSnapshotEntry{{Key: "k", Value: []byte("new")}})
+	payload[len(payload)-10] ^= 1 // change the last value byte, preserving the framing
+	err := (replicaStore{server: srv}).Replace(payload)
+	if err == nil || !strings.Contains(err.Error(), "checksum") {
+		t.Fatalf("Replace error = %v, want checksum failure", err)
+	}
+	if value, ok, err := store.Get("k"); err != nil || !ok || string(value) != "original" {
+		t.Fatalf("Get after failed resync = %q, %t, %v", value, ok, err)
 	}
 }

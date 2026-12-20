@@ -53,6 +53,8 @@ An empty `--host` also binds all interfaces. Without `--requirepass` these addre
 
 ## Authenticate replicas
 
+The snapshot CRC64 detects accidental corruption. It cannot authenticate the master, and a sender can disable checking with a zero footer. Keep replication on a trusted network.
+
 A replica of a protected master needs `--masterauth` (or `--masterauth-file`) to complete its handshake:
 
 ```bash

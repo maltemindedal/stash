@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -171,5 +172,24 @@ func TestEpochExpiredKeysStayAbsentAfterSeedingTheAppendOnlyFile(t *testing.T) {
 		check()
 		cfg.RDBPath = ""
 		check()
+	})
+}
+
+func TestCorruptRDBDoesNotSeedAnAppendOnlyFile(t *testing.T) {
+	forEachNetworkingMode(t, defaultTestConfig(), func(t *testing.T, cfg config.Config) {
+		payload := buildTestRDB(testStringEntry([]byte("k"), []byte("v")))
+		payload[len(payload)-1] = 1
+		cfg.RDBPath = writeTempRDBFile(t, payload)
+		cfg.AOFPath = filepath.Join(t.TempDir(), "seed.aof")
+		srv := newServer(t, cfg, stashlogger.New(cfg.LogLevel), storage.NewStore())
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		err := srv.ListenAndServe(ctx)
+		if err == nil || !strings.Contains(err.Error(), "checksum") || srv.Addr() != "" {
+			t.Fatalf("startup = %v, address = %q, want checksum failure before listen", err, srv.Addr())
+		}
+		if _, err := os.Stat(cfg.AOFPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("stat AOF = %v, want no file", err)
+		}
 	})
 }

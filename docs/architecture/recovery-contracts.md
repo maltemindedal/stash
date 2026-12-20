@@ -11,6 +11,7 @@ Stash is a single-process teaching server. The [command reference](../reference/
 | REC-03 | Apply recorded `SETBIT` and `PFADD` updates that inherited a TTL only to live expiring values. Check under the mutation lock. | A delayed change could recreate a persistent key. Logging the entire value could copy 512 MiB for a single bit. |
 | REC-04 | When the first AOF command is torn, atomically install an empty image before accepting clients. | Truncation to zero could let a stale RDB seed reappear on the next restart. |
 | REC-05 | Distinguish an explicit zero expiry from a missing expiry marker during RDB loading. | Treating both as persistent could copy an expired key into the AOF. |
+| REC-06 | Validate the snapshot footer before publishing loaded data or seeding an AOF. | A damaged value can retain valid framing and otherwise persist across restarts. |
 | FILE-01 | Compare file identities and resolve missing destinations before replay or repair. The two snapshot flags can share a file. | Repair or shutdown could overwrite another persistence file. |
 | FILE-02 | Rewrite the regular file opened through an AOF symlink. Refuse rewrites of special files. | Replacing the link could move later writes off the intended volume. |
 | TX-01 | Watch every key name, including the empty string. Preserve the earliest live deadline across repeated watches and check it at `EXEC` under the exclusive gate. | An expired value may have disappeared without an observed write. |

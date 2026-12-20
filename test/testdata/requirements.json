@@ -30,6 +30,12 @@
     "test": "TestEpochExpiredKeysStayAbsentAfterSeedingTheAppendOnlyFile"
   },
   {
+    "id": "REC-06",
+    "rule": "A damaged RDB checksum stops startup before seeding the AOF",
+    "package": "test",
+    "test": "TestCorruptRDBDoesNotSeedAnAppendOnlyFile"
+  },
+  {
     "id": "FILE-01",
     "rule": "The AOF and snapshots have distinct destinations",
     "package": "internal/server",

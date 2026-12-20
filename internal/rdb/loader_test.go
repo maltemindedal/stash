@@ -387,7 +387,7 @@ func TestLoaderAllocatesInProportionToBytesPresent(t *testing.T) {
 }
 
 func TestLoaderTrailerCheckDoesNotBufferTheRemainder(t *testing.T) {
-	// After the EOF opcode only an 8-byte checksum (or nothing) is valid. Junk
+	// After the EOF opcode this version requires an 8-byte checksum. Junk
 	// there must be reported, with its length, without buffering all of it.
 	const junk = 16 << 20
 	payload := append(buildRDBPayload(), make([]byte, junk)...)
@@ -472,5 +472,48 @@ func TestLoaderRejectsInvalidLengthMarkers(t *testing.T) {
 				t.Fatal("LoadReader accepted an invalid length marker")
 			}
 		})
+	}
+}
+
+func TestLoaderChecksTheRedisChecksumThroughTheEndMarker(t *testing.T) {
+	// CRC-64/REDIS computed independently with the reflected polynomial.
+	valid := []byte("REDIS0011\x00\x01k\x01v\xff\x97\xa5\x75\x74\xa9\x0b\x8c\x61")
+	store := storage.NewStore()
+	if _, err := LoadReader(bytes.NewReader(valid), store); err != nil {
+		t.Fatal(err)
+	}
+	assertStoredString(t, store, "k", "v")
+
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{"changed value", bytes.Replace(valid, []byte("v"), []byte("x"), 1)},
+		{"changed footer", append(bytes.Clone(valid[:len(valid)-1]), 0)},
+		{"missing footer", valid[:len(valid)-8]},
+		{"partial footer", valid[:len(valid)-1]},
+		{"first checksummed version", []byte("REDIS0005\xff")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := LoadReader(bytes.NewReader(tc.data), storage.NewStore()); err == nil || !strings.Contains(err.Error(), "checksum") {
+				t.Fatalf("LoadReader error = %v, want checksum failure", err)
+			}
+		})
+	}
+	if _, err := LoadReader(strings.NewReader("REDIS0004\xff"), storage.NewStore()); err != nil {
+		t.Fatalf("legacy snapshot without footer: %v", err)
+	}
+}
+
+func TestSnapshotsIncludeARedisChecksum(t *testing.T) {
+	if got := EmptySnapshot(); !bytes.Equal(got, []byte("REDIS0011\xff\xc0\x22\x8a\x8d\x74\x38\x97\x62")) {
+		t.Fatalf("empty snapshot = %x, want the Redis checksum", got)
+	}
+	payload, _ := BuildSnapshot([]storage.StringSnapshotEntry{{Key: "k", Value: bytes.Repeat([]byte("a"), rdbFirstAllocation+1)}})
+	if binary.LittleEndian.Uint64(payload[len(payload)-8:]) == 0 {
+		t.Fatal("snapshot has checksums disabled")
+	}
+	if _, err := LoadReader(bytes.NewReader(payload), storage.NewStore()); err != nil {
+		t.Fatalf("load multi-buffer snapshot: %v", err)
 	}
 }
