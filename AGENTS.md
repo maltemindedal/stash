@@ -4,7 +4,7 @@ Stash is a Redis-compatible TCP key/value server built from the Go standard libr
 
 ## Commands
 
-Run `scripts/gate.sh` before every PR. It runs the commands below on the floor toolchain, stops at the first failure and names the step, and fails on a stray `stash`, `dump.rdb` or `*.aof`. A pass is exit status 0: read `$?` or redirect the output to a file, because a pipe into `tail` or `grep` reports the pipe's last command (two PR #36 commits went in on a failed gate that way). It needs `golangci-lint` at the version `ci.yml` pins, on `PATH` or in `GOLANGCI_LINT`, and prints the install command for any other.
+Run `.agents/skills/verify-stash/scripts/verify.sh all` before every PR. This includes `scripts/gate.sh`. It runs the commands below on the floor toolchain, stops at the first failure and names the step, and fails on a stray `stash`, `dump.rdb` or `*.aof`. A pass is exit status 0: read `$?` or redirect the output to a file, because a pipe into `tail` or `grep` reports the pipe's last command (two PR #36 commits went in on a failed gate that way). It needs `golangci-lint` at the version `ci.yml` pins, on `PATH` or in `GOLANGCI_LINT`, and prints the install command for any other.
 
 What it runs, from the repo root, mirroring `.github/workflows/ci.yml`:
 
@@ -65,7 +65,7 @@ for t in darwin/amd64 darwin/arm64 windows/amd64; do CGO_ENABLED=0 GOOS=${t%/*} 
 - `stash`, `dump.rdb` and `*.aof` are not gitignored. Delete any you created before committing, so `git status --porcelain` shows only your changes.
 - `server` cannot import `command`, so `server.New` builds the executor once, from `server.Services`, with the constructor it is given (`cmd/stash` adapts `command.New`), and calls it through the required `server.CommandExecutor` interface in `internal/server/executor.go`. A renamed method is a compile error, and `command.New` refuses a `Services` with a nil collaborator. Work the server does on its own initiative goes through the interface's `RunBackgroundUnit` (the expiry sweep's runner in `server.New`, the maxmemory enforcement at startup, a full resync's keyspace swap), and an AOF rewrite's snapshot through its `BeginBackgroundWrite`; a new piece of such work that removes keys outside a Background unit records no `DEL` and invalidates no `WATCH`.
 - CodeQL (enabled in repo settings, not in `.github/workflows`) flags an `int64` to `int` conversion bounded by the `min` builtin as high severity. Write an explicit clamp (6db82b0).
-- CI only vets darwin and windows. The kqueue poller (`internal/server/poller_darwin.go`) and the darwin paths in `internal/server/output/peer_unix.go` have never run in CI: after changing them, run `go test ./...` natively on macOS, and say in the PR whether you did.
+- CI runs native macOS tests on stable Go and cross-vets Windows. After changing `internal/server/poller_darwin.go` or `internal/server/output/peer_unix.go`, report the native macOS result in the PR.
 
 ## Docs
 

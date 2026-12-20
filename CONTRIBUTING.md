@@ -51,7 +51,7 @@ go test -race -shuffle=on ./...
 for t in darwin/amd64 darwin/arm64 windows/amd64; do CGO_ENABLED=0 GOOS=${t%/*} GOARCH=${t#*/} go vet ./...; done
 ```
 
-The CI `race` job runs the tests under the race detector in random order (`-shuffle=on`) to catch tests that depend on each other. A failing run prints the shuffle seed; repeat it with `go test -race -shuffle=<seed> ./...`.
+Both the floor gate and the stable Go `race` job run tests under the race detector in random order (`-shuffle=on`) to catch tests that depend on each other. A failing run prints the shuffle seed; repeat it with `go test -race -shuffle=<seed> ./...`.
 
 ### Focused tests in Docker
 
@@ -122,7 +122,7 @@ The integration suite covers AOF replay, RDB loading, replication, event-loop mo
 
 Issues are tracked in [GitHub Issues](https://github.com/maltemindedal/stash/issues). Triage uses the five canonical labels described in [`docs/agents/triage-labels.md`](docs/agents/triage-labels.md): `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, and `wontfix`.
 
-Pull requests run the `validate` job (on the minimum Go version) and the `test-latest` job (on the two latest Go releases, plus a `go vet` for macOS on both architectures and for Windows) on every push. The `race` job runs the tests under the race detector on both.
+Pull requests and pushes to main run the full verification helper on Linux with the minimum Go version. The `test-latest` job builds, vets and tests the two latest stable Go releases and cross-vets macOS and Windows. Stable Go also runs a shuffled Linux race pass and native macOS tests covering kqueue.
 
 ## Dependency and vulnerability checks
 
