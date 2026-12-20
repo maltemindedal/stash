@@ -40,8 +40,8 @@ var hllRankReciprocal = func() [hllMaxRank + 1]float64 {
 // PFAdd registers elements into a HyperLogLog value and reports whether the
 // cardinality estimate changed. When maxmemory is configured it first evicts
 // keys to make room.
-func (s *Store) PFAdd(changes Changes, key string, elements [][]byte) (int64, error) {
-	return mutateString(s, changes, key, func(w stringWrite) (int64, error) {
+func (s *Store) PFAdd(changes Changes, key string, elements [][]byte, condition StringCondition) (StringResult, error) {
+	return mutateString(s, changes, key, condition, func(w stringWrite) (int64, error) {
 		data, exists := w.Current()
 		if exists {
 			if _, err := hyperLogLogRegisters(data); err != nil {

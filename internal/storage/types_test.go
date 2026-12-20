@@ -66,8 +66,8 @@ func TestAWriteStampsTheValueItCreatesWithTheStoreClock(t *testing.T) {
 	}{
 		{name: "SET (newStringValue)", write: func(s *Store) error { err := s.Set(nil, key, []byte("v"), 0); return err }},
 		{name: "INCR (newOwnedStringValue)", write: func(s *Store) error { _, err := s.Increment(nil, key); return err }},
-		{name: "SETBIT (newOwnedStringValue)", write: func(s *Store) error { _, err := s.SetBit(nil, key, 9, 1); return err }},
-		{name: "PFADD (newOwnedStringValue)", write: func(s *Store) error { _, err := s.PFAdd(nil, key, bulk("a")); return err }},
+		{name: "SETBIT (newOwnedStringValue)", write: func(s *Store) error { _, err := s.SetBit(nil, key, 9, 1, AllowCreate); return err }},
+		{name: "PFADD (newOwnedStringValue)", write: func(s *Store) error { _, err := s.PFAdd(nil, key, bulk("a"), AllowCreate); return err }},
 		{name: "LPUSH (a new list)", write: func(s *Store) error { _, err := s.LeftPush(nil, key, bulk("a")); return err }},
 		{name: "RPUSH (a new list)", write: func(s *Store) error { _, err := s.RightPush(nil, key, bulk("a")); return err }},
 		{name: "HSET of a short value (a compact hash)", write: hset("f", "v")},

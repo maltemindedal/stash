@@ -34,7 +34,7 @@ func BenchmarkStore(b *testing.B) {
 		b.ReportAllocs()
 
 		for i := 0; i < b.N; i++ {
-			if _, err := store.SetBit(nil, "bitmap", int64(i%64), 1); err != nil {
+			if _, err := store.SetBit(nil, "bitmap", int64(i%64), 1, AllowCreate); err != nil {
 				b.Fatalf("SetBit() error = %v", err)
 			}
 		}

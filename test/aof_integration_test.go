@@ -61,6 +61,53 @@ func TestIncrementKeepsItsOriginalDeadlineAcrossRestarts(t *testing.T) {
 	})
 }
 
+func TestExpiringBitmapAndHyperLogLogDoNotReturnAfterRestart(t *testing.T) {
+	forEachNetworkingMode(t, defaultTestConfig(), func(t *testing.T, base config.Config) {
+		cfg := aofConfig(base, filepath.Join(t.TempDir(), "strings.aof"))
+		cfg.EvictionInterval = time.Hour // A sweep must not hide a missing guard.
+		addr, stop, errCh := startTestServer(t, cfg)
+		defer stop()
+		conn, parser := dialClient(t, addr)
+		ok := protocol.SimpleString{Value: "OK"}
+		assertCommandResponse(t, conn, parser, protocol.Integer{Value: 1}, "PFADD", "source", "one")
+		hll := bulkText(t, roundTrip(t, conn, parser, "GET", "source"))
+		deadline := time.Now().Add(time.Second).UnixMilli()
+		until := strconv.FormatInt(deadline, 10)
+		assertCommandResponse(t, conn, parser, ok, "SET", "bits", "a", "PXAT", until)
+		assertCommandResponse(t, conn, parser, ok, "SET", "visitors", hll, "PXAT", until)
+		assertCommandResponse(t, conn, parser, protocol.Integer{Value: 0}, "SETBIT", "bits", "8", "1")
+		assertCommandResponse(t, conn, parser, protocol.Integer{Value: 1}, "PFADD", "visitors", "two")
+		assertCommandResponse(t, conn, parser, protocol.Integer{Value: 2}, "PFCOUNT", "visitors")
+		assertCommandResponse(t, conn, parser, protocol.BulkString{Data: []byte{'a', 128}}, "GET", "bits")
+		closeTestResource(t, conn)
+		stop()
+		waitForServerStop(t, errCh)
+
+		for time.Now().UnixMilli() <= deadline {
+			time.Sleep(time.Until(time.UnixMilli(deadline + 1)))
+		}
+		for restart := 1; restart <= 2; restart++ {
+			addr, stop, errCh := startTestServer(t, cfg)
+			defer stop()
+			conn, parser := dialClient(t, addr)
+			if restart == 1 {
+				for _, key := range []string{"bits", "visitors"} {
+					t.Run(key, func(t *testing.T) {
+						assertCommandResponse(t, conn, parser, protocol.BulkString{Null: true}, "GET", key)
+					})
+				}
+				assertCommandResponse(t, conn, parser, protocol.Integer{Value: 0}, "SETBIT", "bits", "7", "1")
+				assertCommandResponse(t, conn, parser, protocol.Integer{Value: 1}, "PFADD", "visitors", "new")
+			}
+			assertCommandResponse(t, conn, parser, protocol.BulkString{Data: []byte{1}}, "GET", "bits")
+			assertCommandResponse(t, conn, parser, protocol.Integer{Value: 1}, "PFCOUNT", "visitors")
+			closeTestResource(t, conn)
+			stop()
+			waitForServerStop(t, errCh)
+		}
+	})
+}
+
 func TestServerPersistsAndReplaysAOF(t *testing.T) {
 	forEachNetworkingMode(t, defaultTestConfig(), func(t *testing.T, base config.Config) {
 		aofPath := filepath.Join(t.TempDir(), "appendonly.aof")

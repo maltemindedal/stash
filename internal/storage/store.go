@@ -225,35 +225,28 @@ func (s *Store) DeleteMany(changes Changes, keys []string) []string {
 	return deleteKeys(s, changes, keys)
 }
 
-// IncrementResult captures both parts of the new counter under the same lock.
-type IncrementResult struct {
-	Value     int64
-	ExpiresAt int64
-}
-
 // Increment atomically increments the string value stored at key by one. When
 // maxmemory is configured it first evicts keys to make room.
-func (s *Store) Increment(changes Changes, key string) (IncrementResult, error) {
-	return mutateString(s, changes, key, func(w stringWrite) (IncrementResult, error) {
-		var result IncrementResult
+func (s *Store) Increment(changes Changes, key string) (StringResult, error) {
+	return mutateString(s, changes, key, AllowCreate, func(w stringWrite) (int64, error) {
+		var value int64
 		if current, ok := w.Current(); ok {
 			n, err := strconv.ParseInt(string(current), 10, 64)
 			if err != nil || n == math.MaxInt64 {
-				return IncrementResult{}, ErrValueNotInteger
+				return 0, ErrValueNotInteger
 			}
-			result.Value = n
-			result.ExpiresAt = w.cur.ExpiresAt
+			value = n
 		}
-		result.Value++
+		value++
 
 		var digits [20]byte // the longest int64, with its sign
-		next := strconv.AppendInt(digits[:0], result.Value, 10)
+		next := strconv.AppendInt(digits[:0], value, 10)
 		payload, err := w.Payload(len(next))
 		if err != nil {
-			return IncrementResult{}, err
+			return 0, err
 		}
 		copy(payload, next)
-		return result, nil
+		return value, nil
 	})
 }
 

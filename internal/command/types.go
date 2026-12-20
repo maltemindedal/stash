@@ -24,7 +24,7 @@ type Request struct {
 
 	// effects records what one execution of the request did that its logged
 	// and propagated frames depend on: the keys its Evictions removed, SET's
-	// absolute expiry, XADD's generated ID. It is the storage.Changes the
+	// absolute expiry, a string update's inherited TTL, XADD's generated ID. It is the storage.Changes the
 	// request's handler passes to the Store. Each execution starts it afresh.
 	effects executionEffects
 	// write is the command frames one execution of the request produced, for
@@ -39,9 +39,10 @@ type Request struct {
 	// inTransaction marks a command EXEC runs from its queue. EXEC holds the
 	// sequencer exclusively while it does, so such a command must not wait for
 	// anything another request would have to provide.
-	inTransaction bool
-	origin        record.Origin
-	inline        bool
+	inTransaction  bool
+	origin         record.Origin
+	inline         bool
+	patchCondition storage.StringCondition
 }
 
 // Handler executes a command against the current server state.
@@ -94,7 +95,7 @@ type executionEffects struct {
 	// frame reuses that exact value instead of re-deriving it from a later
 	// clock. Zero means no expiry (keep the verbatim frame).
 	setExpiryMillis int64
-	increment       storage.IncrementResult
+	stringResult    storage.StringResult
 	// streamID is the ID the XADD handler stored the entry under, so the logged
 	// frame can carry it in place of an auto-ID request ("*"). Empty when the
 	// command did not add a stream entry.
@@ -194,6 +195,15 @@ func decodeCall(call server.Call, value protocol.Value) (*Request, error) {
 	request.client = call.Client
 	request.origin = call.Origin
 	request.inline = call.Inline
+	// Only the log and upstream can carry conditional patches. Normalize
+	// before sequencing so they use the ordinary command's keys and validator.
+	if call.Origin == record.OriginReplay || call.Origin == record.OriginMaster {
+		switch request.Name {
+		case "SETBIT.IFTTL", "PFADD.IFTTL":
+			request.Name = strings.TrimSuffix(request.Name, ".IFTTL")
+			request.patchCondition = storage.IfExpiring
+		}
+	}
 	return request, nil
 }
 
@@ -402,11 +412,22 @@ func rewriteSetFrame(request *Request) (protocol.Array, bool) {
 // Replaying a bare INCR after the inherited deadline would create a new,
 // persistent counter at 1. Capture the live result for both destinations.
 func rewriteIncrFrame(request *Request) (protocol.Array, bool) {
-	result := request.effects.increment
+	result := request.effects.stringResult
 	if result.ExpiresAt <= 0 {
 		return protocol.Array{}, false
 	}
 	return expiringSet(request.Args[0], strconv.AppendInt(nil, result.Value, 10), result.ExpiresAt), true
+}
+
+// A delayed patch must not create a persistent string after its base expires.
+// The existing SET or snapshot already carries the deadline. Keep the patch
+// conditional even if a replica skipped it and is recording it in its own AOF.
+// Only the name grows, so a maximal PFADD still fits the RESP array limit.
+func rewriteStringPatch(request *Request) (protocol.Array, bool) {
+	if request.patchCondition != storage.IfExpiring && request.effects.stringResult.ExpiresAt == 0 {
+		return protocol.Array{}, false
+	}
+	return propagationFrame(&Request{Name: request.Name + ".IFTTL", Args: request.Args}), true
 }
 
 func expiringSet(key, value []byte, deadline int64) protocol.Array {
@@ -532,11 +553,12 @@ func (e *Executor) commandSpecs() map[string]commandSpec {
 			validate: exactArgsValidator("GET", 1),
 		},
 		"SETBIT": {
-			handler:    e.handleSetBit,
-			validate:   validateSetBitRequest,
-			propagates: true,
-			durable:    true,
-			keys:       keysFirstArg,
+			handler:      e.handleSetBit,
+			rewriteFrame: rewriteStringPatch,
+			validate:     validateSetBitRequest,
+			propagates:   true,
+			durable:      true,
+			keys:         keysFirstArg,
 		},
 		"GETBIT": {
 			handler:  e.handleGetBit,
@@ -547,11 +569,12 @@ func (e *Executor) commandSpecs() map[string]commandSpec {
 			validate: validateBitCountRequest,
 		},
 		"PFADD": {
-			handler:    e.handlePFAdd,
-			validate:   minArgsValidator("PFADD", 1),
-			propagates: true,
-			durable:    true,
-			keys:       keysFirstArg,
+			handler:      e.handlePFAdd,
+			rewriteFrame: rewriteStringPatch,
+			validate:     minArgsValidator("PFADD", 1),
+			propagates:   true,
+			durable:      true,
+			keys:         keysFirstArg,
 		},
 		"PFCOUNT": {
 			handler:  e.handlePFCount,

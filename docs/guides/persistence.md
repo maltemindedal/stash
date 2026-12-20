@@ -9,7 +9,7 @@ Stash offers two persistence mechanisms with different coverage. Choose based on
 | Read | At startup | At startup, DB `0` only |
 | Flags | `--aof`, `--appendfsync` | `--dump`, `--rdb` |
 
-The AOF can represent all supported data types. See the [expiry limitations](#what-ttls-do-across-a-restart) before using it with bitmaps or HyperLogLog. RDB provides a fast string-only snapshot for startup and the replication handshake. It omits lists, hashes, sets, sorted sets, and streams, and logs the number of skipped keys.
+The AOF can represent all supported data types. See the [expiry and version notes](#what-ttls-do-across-a-restart) before using it with bitmaps or HyperLogLog. RDB provides a fast string-only snapshot for startup and the replication handshake. It omits lists, hashes, sets, sorted sets, and streams, and logs the number of skipped keys.
 
 Give the AOF a dedicated path. Startup rejects an AOF that shares a file with `--rdb` or `--dump`, including the default `dump.rdb`. Otherwise shutdown could replace the command log with a string-only snapshot. You can still load and save the same RDB file. Use a private directory and stable paths throughout the run. The startup check cannot prevent another process changing links later.
 
@@ -154,7 +154,11 @@ Relative expirations (`SET key value EX 60`) are rewritten to an absolute `PXAT`
 
 An `INCR` that inherits a TTL records the resulting number and that same deadline as `SET key number PXAT deadline`. An increment after expiry starts a persistent counter at 1. Older files that contain only a bare `INCR` after an expiring `SET` cannot distinguish these two histories. Replaying them after the deadline can bring back an expired counter. If the running state is still correct, back up the original and complete a `BGREWRITEAOF` before restarting. Verify the replacement on a copy. An upgrade cannot recover missing history.
 
-**Known limitation.** `SETBIT` and `PFADD` still record their arguments without an inherited deadline. For example, set a string with a short TTL, change a bit before expiry, stop the server while the key is live and restart after expiry. Replay drops the expired string, then creates a persistent bitmap from the bit change. A HyperLogLog stored with a TTL can reappear the same way. This also affects delayed replication. Avoid these operations on expiring values where recovery matters.
+When `SETBIT` or `PFADD` updates a live string with a TTL, the log records `SETBIT.IFTTL` or `PFADD.IFTTL` with the original arguments. The earlier `SET` or snapshot supplies the deadline. Replay applies the change only while a live expiring string exists at the key. After expiry the change does nothing. A client writing after expiry can still create a fresh persistent value. The log records that operation with its ordinary name.
+
+**Upgrade and rollback.** Older Stash binaries refuse logs containing these internal names. Upgrade replicas first. For a downgrade, pause writes, back up the log, run `BGREWRITEAOF` on the newer server and wait for successful completion. The rewrite stores live strings as `SET` with any deadline as `PXAT`. Keep writes paused and test the old binary on a copy before switching. New writes during or after the rewrite can reintroduce conditional frames.
+
+Older logs with bare bitmap or HyperLogLog updates have the same ambiguity as older counters. If memory still holds the intended data, rewrite from that state before restarting. A new reader cannot reconstruct a deadline that the writer omitted.
 
 ## Related
 

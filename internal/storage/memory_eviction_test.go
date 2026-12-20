@@ -154,7 +154,7 @@ func TestAWriteUnderMaxmemoryDoesNotSweepTheKeyItFoundLive(t *testing.T) {
 		{
 			name: "SETBIT past the end",
 			write: func(store *Store, changes Changes, key string) error {
-				_, err := store.SetBit(changes, key, 15, 1)
+				_, err := store.SetBit(changes, key, 15, 1, AllowCreate)
 				return err
 			},
 		},

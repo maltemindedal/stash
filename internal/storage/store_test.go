@@ -45,11 +45,38 @@ func TestIncrementReportsTheDeadlineOnlyWhileTheKeyIsLive(t *testing.T) {
 	if err := store.Set(nil, "n", []byte("9"), deadline); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []IncrementResult{{Value: 10, ExpiresAt: deadline}, {Value: 1}, {Value: 2}} {
+	for _, want := range []StringResult{{Value: 10, ExpiresAt: deadline}, {Value: 1}, {Value: 2}} {
 		if got, err := store.Increment(nil, "n"); err != nil || got != want {
 			t.Fatalf("Increment = %+v, %v, want %+v", got, err, want)
 		}
 		clock.advance(time.Millisecond)
+	}
+}
+
+func TestDelayedPatchesDoNotGrowTheStoreOrNotifyAfterExpiry(t *testing.T) {
+	store, clock := newStoreWithManualClock()
+	changes := &heardChanges{store: store}
+	deadline := clock.now()
+	if err := store.Set(nil, "bits", []byte{0}, deadline); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.SetBit(nil, "bits", 0, 1, IfExpiring); err != nil || got.ExpiresAt != deadline {
+		t.Fatalf("patch at deadline = %+v, %v", got, err)
+	}
+	store.ConfigureMaxMemory(nil, 1024, 16)
+	clock.advance(time.Millisecond)
+	// Both writes would exceed the budget if they tried to create a key.
+	if _, err := store.SetBit(changes, "bits", MaxBitmapOffset, 1, IfExpiring); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PFAdd(changes, "missing", bytesOf("a"), IfExpiring); err != nil {
+		t.Fatal(err)
+	}
+	if used := store.UsedMemory(); used != 0 {
+		t.Fatalf("after skipped patches, used memory = %d", used)
+	}
+	if len(changes.heard) != 0 {
+		t.Fatalf("unexpected changes: %v", changes.heard)
 	}
 }
 
@@ -187,12 +214,12 @@ func TestStoreValueBehavior(t *testing.T) {
 			run: func(t *testing.T, store *Store) {
 				t.Helper()
 
-				previous, err := store.SetBit(nil, "bitmap", 16, 1)
+				previous, err := store.SetBit(nil, "bitmap", 16, 1, AllowCreate)
 				if err != nil {
 					t.Fatalf("SetBit() error = %v", err)
 				}
-				if previous != 0 {
-					t.Fatalf("SetBit() previous = %d, want 0", previous)
+				if previous.Value != 0 {
+					t.Fatalf("SetBit() previous = %d, want 0", previous.Value)
 				}
 
 				got, ok, err := store.Get("bitmap")
@@ -234,7 +261,7 @@ func TestStoreValueBehavior(t *testing.T) {
 						t.Fatalf("Set() error = %v", err)
 					}
 
-					if _, err := store.SetBit(nil, "bitmap", 31, 1); err != nil {
+					if _, err := store.SetBit(nil, "bitmap", 31, 1, AllowCreate); err != nil {
 						t.Fatalf("SetBit() with maxmemory %d error = %v", maxMemory, err)
 					}
 					if got, _, err := store.Get("bitmap"); err != nil || !bytes.Equal(got, []byte{'a', 'b', 0, 1}) {
@@ -251,11 +278,11 @@ func TestStoreValueBehavior(t *testing.T) {
 			run: func(t *testing.T, store *Store) {
 				t.Helper()
 
-				if previous, err := store.SetBit(nil, "bitmap", 7, 1); err != nil || previous != 0 {
-					t.Fatalf("first SetBit() previous = %d, error = %v, want 0 nil", previous, err)
+				if previous, err := store.SetBit(nil, "bitmap", 7, 1, AllowCreate); err != nil || previous.Value != 0 {
+					t.Fatalf("first SetBit() previous = %d, error = %v, want 0 nil", previous.Value, err)
 				}
-				if previous, err := store.SetBit(nil, "bitmap", 7, 0); err != nil || previous != 1 {
-					t.Fatalf("second SetBit() previous = %d, error = %v, want 1 nil", previous, err)
+				if previous, err := store.SetBit(nil, "bitmap", 7, 0, AllowCreate); err != nil || previous.Value != 1 {
+					t.Fatalf("second SetBit() previous = %d, error = %v, want 1 nil", previous.Value, err)
 				}
 			},
 		},
@@ -334,7 +361,7 @@ func TestStoreValueBehavior(t *testing.T) {
 				if _, _, err := store.GetBit("numbers", 0); !errors.Is(err, ErrWrongType) {
 					t.Fatalf("GetBit() error = %v, want ErrWrongType", err)
 				}
-				if _, err := store.SetBit(nil, "numbers", 0, 1); !errors.Is(err, ErrWrongType) {
+				if _, err := store.SetBit(nil, "numbers", 0, 1, AllowCreate); !errors.Is(err, ErrWrongType) {
 					t.Fatalf("SetBit() error = %v, want ErrWrongType", err)
 				}
 				if _, _, err := store.BitCount("numbers", nil, nil); !errors.Is(err, ErrWrongType) {
@@ -350,13 +377,13 @@ func TestStoreValueBehavior(t *testing.T) {
 				if _, _, err := store.GetBit("bitmap", -1); !errors.Is(err, ErrValueNotInteger) {
 					t.Fatalf("GetBit() error = %v, want ErrValueNotInteger", err)
 				}
-				if _, err := store.SetBit(nil, "bitmap", -1, 1); !errors.Is(err, ErrValueNotInteger) {
+				if _, err := store.SetBit(nil, "bitmap", -1, 1, AllowCreate); !errors.Is(err, ErrValueNotInteger) {
 					t.Fatalf("SetBit(negative offset) error = %v, want ErrValueNotInteger", err)
 				}
-				if _, err := store.SetBit(nil, "bitmap", 0, 2); !errors.Is(err, ErrValueNotInteger) {
+				if _, err := store.SetBit(nil, "bitmap", 0, 2, AllowCreate); !errors.Is(err, ErrValueNotInteger) {
 					t.Fatalf("SetBit(invalid bit) error = %v, want ErrValueNotInteger", err)
 				}
-				if _, err := store.SetBit(nil, "bitmap", MaxBitmapOffset+1, 1); !errors.Is(err, ErrValueNotInteger) {
+				if _, err := store.SetBit(nil, "bitmap", MaxBitmapOffset+1, 1, AllowCreate); !errors.Is(err, ErrValueNotInteger) {
 					t.Fatalf("SetBit() error = %v, want ErrValueNotInteger", err)
 				}
 			},
@@ -370,7 +397,7 @@ func TestStoreValueBehavior(t *testing.T) {
 				}
 				store.ConfigureMaxMemory(nil, 1<<20, 16)
 
-				if _, err := store.SetBit(nil, "bitmap", 0, 1); err != nil {
+				if _, err := store.SetBit(nil, "bitmap", 0, 1, AllowCreate); err != nil {
 					t.Fatalf("SetBit() error = %v", err)
 				}
 				if got, _, err := store.Get("bitmap"); err != nil || len(got) != 1 || got[0] != 0x80 {
@@ -386,7 +413,7 @@ func TestStoreValueBehavior(t *testing.T) {
 				// (TestAStringEditedInPlaceLeavesWhatWasReadBeforeAsItWas): a write
 				// that cannot change the value's size cannot be refused.
 				store.ConfigureMaxMemory(nil, store.UsedMemory(), 16)
-				if _, err := store.SetBit(nil, "bitmap", 1<<20, 1); !errors.Is(err, ErrMemoryLimitExceeded) {
+				if _, err := store.SetBit(nil, "bitmap", 1<<20, 1, AllowCreate); !errors.Is(err, ErrMemoryLimitExceeded) {
 					t.Fatalf("SetBit() past the end at the limit error = %v, want ErrMemoryLimitExceeded", err)
 				}
 				if got, _, err := store.Get("bitmap"); err != nil || len(got) != 1 || got[0] != 0x80 {
@@ -409,7 +436,7 @@ func TestStoreValueBehavior(t *testing.T) {
 				// call failed.
 				var before, after runtime.MemStats
 				runtime.ReadMemStats(&before)
-				_, err := store.SetBit(nil, "bitmap", MaxBitmapOffset, 1)
+				_, err := store.SetBit(nil, "bitmap", MaxBitmapOffset, 1, AllowCreate)
 				runtime.ReadMemStats(&after)
 
 				if !errors.Is(err, ErrMemoryLimitExceeded) {
@@ -557,7 +584,7 @@ func TestEachStoreOperationTakesOneClockReading(t *testing.T) {
 	set := func(s *Store) error { _, err := s.SAdd(nil, key, [][]byte{a, b}); return err }
 	zset := func(s *Store) error { _, err := s.ZAdd(nil, key, []ZSetEntry{{Member: a, Score: 1}}); return err }
 	stream := func(s *Store) error { _, err := s.XAdd(nil, key, "1-0", [][]byte{a, b}); return err }
-	hll := func(s *Store) error { _, err := s.PFAdd(nil, key, [][]byte{a}); return err }
+	hll := func(s *Store) error { _, err := s.PFAdd(nil, key, [][]byte{a}, AllowCreate); return err }
 
 	tests := []struct {
 		name  string
@@ -573,8 +600,8 @@ func TestEachStoreOperationTakesOneClockReading(t *testing.T) {
 		{name: "XREAD", setup: stream, read: true, op: func(s *Store) error { _, err := s.XRead(key, "0"); return err }},
 		{name: "SET", setup: str, op: func(s *Store) error { err := s.Set(nil, key, []byte("longer"), 0); return err }},
 		{name: "INCR", setup: str, op: func(s *Store) error { _, err := s.Increment(nil, key); return err }},
-		{name: "SETBIT", setup: str, op: func(s *Store) error { _, err := s.SetBit(nil, key, 30, 1); return err }},
-		{name: "PFADD", setup: hll, op: func(s *Store) error { _, err := s.PFAdd(nil, key, [][]byte{b}); return err }},
+		{name: "SETBIT", setup: str, op: func(s *Store) error { _, err := s.SetBit(nil, key, 30, 1, AllowCreate); return err }},
+		{name: "PFADD", setup: hll, op: func(s *Store) error { _, err := s.PFAdd(nil, key, [][]byte{b}, AllowCreate); return err }},
 		{name: "LPUSH", setup: list, op: func(s *Store) error { _, err := s.LeftPush(nil, key, [][]byte{a}); return err }},
 		{name: "RPUSH", setup: list, op: func(s *Store) error { _, err := s.RightPush(nil, key, [][]byte{a}); return err }},
 		{name: "HSET", setup: hash, op: func(s *Store) error {
@@ -888,7 +915,7 @@ func TestStoreMaxMemoryAccountingAfterExpiredKeyOverwrite(t *testing.T) {
 			name: "SetBit",
 			write: func(t *testing.T, store *Store) {
 				t.Helper()
-				if _, err := store.SetBit(nil, "stale", 0, 1); err != nil {
+				if _, err := store.SetBit(nil, "stale", 0, 1, AllowCreate); err != nil {
 					t.Fatalf("SetBit() error = %v", err)
 				}
 			},

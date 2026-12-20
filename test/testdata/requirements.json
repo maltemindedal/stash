@@ -12,6 +12,12 @@
     "test": "TestAnEmptyRewriteDoesNotLoadTheSeedAgain"
   },
   {
+    "id": "REC-03",
+    "rule": "Delayed bitmap and HyperLogLog updates cannot recreate an expired key",
+    "package": "test",
+    "test": "TestExpiringBitmapAndHyperLogLogDoNotReturnAfterRestart"
+  },
+  {
     "id": "FILE-01",
     "rule": "The AOF and snapshots have distinct destinations",
     "package": "internal/server",

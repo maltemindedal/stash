@@ -370,22 +370,39 @@ func replaceKey(s *Store, changes Changes, key string, value *ValueObject) error
 	return nil
 }
 
+// StringCondition decides whether a string patch may create a key.
+type StringCondition bool
+
+const (
+	AllowCreate StringCondition = false
+	// IfExpiring limits replay to the live string whose TTL the patch kept.
+	IfExpiring StringCondition = true
+)
+
+// StringResult captures the integer reply and inherited expiry under one lock.
+type StringResult struct {
+	Value     int64
+	ExpiresAt int64
+}
+
 // mutateString applies fn, a write of a string's bytes, to the string stored at
 // key, and returns fn's result. It tells changes that the key was written,
-// unless fn failed, and which keys it swept or evicted to make room.
+// unless fn failed or the condition excluded it, and which keys it swept
+// or evicted to make room.
 //
 // It serves INCR, SETBIT and PFADD. Like mutateKey for a growing write, it takes
 // one clock reading, locks the key's shard, or every shard under maxmemory,
-// reclaims the key when its TTL has passed, and answers ErrWrongType, without
-// calling fn, for a live value that is not a string. fn reads the string through
+// reclaims the key when its TTL has passed, and skips an IfExpiring patch
+// without a live TTL. It answers ErrWrongType without calling fn for a
+// matching live value that is not a string. fn reads the string through
 // the stringWrite it is handed and writes it through Payload, which it calls at
 // most once, and only once nothing else can make it fail. A write that fails
 // before it calls Payload leaves the key as it was.
 //
 // fn runs under the locks and must not retain the stringWrite, or memory
 // borrowed from the string, after it returns.
-func mutateString[T any](s *Store, changes Changes, key string, fn func(w stringWrite) (T, error)) (T, error) {
-	var zero T
+func mutateString(s *Store, changes Changes, key string, condition StringCondition, fn func(w stringWrite) (int64, error)) (StringResult, error) {
+	var result StringResult
 
 	now := s.now()
 	written := false
@@ -402,12 +419,24 @@ func mutateString[T any](s *Store, changes Changes, key string, fn func(w string
 	}
 
 	shard, cur := s.prepareExistingValueLocked(key, now)
-	if cur != nil && cur.data != nil {
-		return zero, ErrWrongType
+	// Check after passive expiry, before allocating or touching the value.
+	// A refused patch neither creates a key nor invalidates a watch.
+	if condition == IfExpiring && (cur == nil || cur.ExpiresAt == 0) {
+		return result, nil
 	}
-	result, err := fn(stringWrite{store: s, shard: shard, key: key, cur: cur, now: now, accounting: accounting})
-	written = err == nil
-	return result, err
+	if cur != nil {
+		if cur.data != nil {
+			return result, ErrWrongType
+		}
+		result.ExpiresAt = cur.ExpiresAt
+	}
+	value, err := fn(stringWrite{store: s, shard: shard, key: key, cur: cur, now: now, accounting: accounting})
+	if err != nil {
+		return StringResult{}, err
+	}
+	written = true
+	result.Value = value
+	return result, nil
 }
 
 // stringWrite is what a write of a string's bytes runs against: the live string
