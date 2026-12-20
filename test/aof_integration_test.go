@@ -453,6 +453,74 @@ func TestAnEmptyRewriteDoesNotLoadTheSeedAgain(t *testing.T) {
 	})
 }
 
+func TestPersistenceCreatesFilesUnderTheLinkedDirectory(t *testing.T) {
+	forEachNetworkingMode(t, defaultTestConfig(), func(t *testing.T, base config.Config) {
+		for _, name := range []string{"new log", "seeded log", "shutdown snapshot"} {
+			t.Run(name, func(t *testing.T) {
+				dir := t.TempDir()
+				if err := os.MkdirAll(filepath.Join(dir, "volume", "nested"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				link := filepath.Join(dir, "link")
+				if err := os.Symlink(filepath.Join("volume", "nested"), link); err != nil {
+					t.Fatal(err)
+				}
+				path := link + "/../new/store"
+				cfg := base
+				if name == "shutdown snapshot" {
+					cfg.DumpPath = path
+				} else {
+					cfg = aofConfig(base, path)
+				}
+				if name == "seeded log" {
+					cfg.RDBPath = writeTempRDBFile(t, buildTestRDB(
+						selectTestDB(0), testStringEntry([]byte("seed"), []byte("value")),
+					))
+				}
+				liveKeysAfterStart(t, cfg, nil)
+				if _, err := os.Stat(filepath.Join(dir, "volume", "new", "store")); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := os.Stat(filepath.Join(dir, "new")); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("unexpected directory beside the link, stat error = %v", err)
+				}
+			})
+		}
+	})
+}
+
+func TestRewriteKeepsAppendingThroughTheConfiguredSymlink(t *testing.T) {
+	forEachNetworkingMode(t, defaultTestConfig(), func(t *testing.T, base config.Config) {
+		dir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, "volume"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join("volume", "store.aof")
+		cfg := aofConfig(base, filepath.Join(dir, "link"))
+		if err := os.Symlink(target, cfg.AOFPath); err != nil {
+			t.Fatal(err)
+		}
+		var logs synchronizedBuffer
+		addr, stop, errCh := startTestServerWithLogger(t, cfg, slog.New(slog.NewTextHandler(&logs, nil)))
+		defer stop()
+		conn, parser := dialClient(t, addr)
+		assertCommandResponse(t, conn, parser, protocol.SimpleString{Value: "OK"}, "SET", "before", "one")
+		assertCommandResponse(t, conn, parser, protocol.SimpleString{Value: "Background append only file rewriting started"}, "BGREWRITEAOF")
+		waitForLogFragments(t, &logs, 5*time.Second, "completed append-only file rewrite")
+		assertCommandResponse(t, conn, parser, protocol.SimpleString{Value: "OK"}, "SET", "after", "two")
+		closeTestResource(t, conn)
+		stop()
+		waitForServerStop(t, errCh)
+		if got, err := os.Readlink(cfg.AOFPath); err != nil || got != target {
+			t.Errorf("link after rewrite = %q, %v, want %q", got, err, target)
+		}
+		cfg.AOFPath = filepath.Join(dir, target)
+		if live := liveKeysAfterStart(t, cfg, []string{"before", "after"}); len(live) != 2 {
+			t.Fatalf("volume holds %v, want both keys", live)
+		}
+	})
+}
+
 func TestServerBGRewriteAOFCompactsAndReloads(t *testing.T) {
 	forEachNetworkingMode(t, defaultTestConfig(), func(t *testing.T, base config.Config) {
 		aofPath := filepath.Join(t.TempDir(), "appendonly.aof")
@@ -595,6 +663,35 @@ func TestAOFRewriteKeepsTTLDeadlinesAcrossRestart(t *testing.T) {
 
 		restartStop()
 		waitForServerStop(t, restartErrCh)
+	})
+}
+
+func TestRepairingATornFirstCommandKeepsTheRDBSeedOut(t *testing.T) {
+	forEachNetworkingMode(t, defaultTestConfig(), func(t *testing.T, base config.Config) {
+		cfg := aofConfig(base, filepath.Join(t.TempDir(), "first.aof"))
+		cfg.RDBPath = writeTempRDBFile(t, buildTestRDB(
+			selectTestDB(0), testStringEntry([]byte("seed"), []byte("old")),
+		))
+		if err := os.WriteFile(cfg.AOFPath, []byte("*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$3\r\nva"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// No writes between starts. A zero-byte repair would make the
+		// second start import the stale snapshot.
+		for start := 1; start <= 2; start++ {
+			if live := liveKeysAfterStart(t, cfg, []string{"seed", "k"}); len(live) != 0 {
+				t.Fatalf("start %d restored unexpected keys %v", start, live)
+			}
+		}
+		addr, stop, errCh := startTestServer(t, cfg)
+		defer stop()
+		conn, parser := dialClient(t, addr)
+		assertCommandResponse(t, conn, parser, protocol.SimpleString{Value: "OK"}, "SET", "after", "new")
+		closeTestResource(t, conn)
+		stop()
+		waitForServerStop(t, errCh)
+		if live := liveKeysAfterStart(t, cfg, []string{"seed", "k", "after"}); len(live) != 1 || live[0] != "after" {
+			t.Fatalf("after appending to the repaired log, live keys = %v", live)
+		}
 	})
 }
 

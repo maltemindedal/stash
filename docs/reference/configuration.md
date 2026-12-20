@@ -87,7 +87,7 @@ In event-loop mode, commands execute inline on the loop goroutine. `BLPOP` on an
 
 ## Persistence paths
 
-Use separate files for the AOF and snapshots. Before loading or repairing either file, the server refuses an `--aof` path that aliases `--dump` or `--rdb`. It checks existing file identities and resolves symbolic links for missing targets. On macOS and Windows it compares missing names without regard to case. The two RDB flags may use the same path. Set `--dump ""` to disable the default shutdown snapshot.
+Use separate files for the AOF and snapshots. Before loading or repairing either file, the server refuses an `--aof` path that aliases `--dump` or `--rdb`. It checks existing file identities and resolves symbolic links for missing targets. On Unix a path such as `link/../log` goes up from the directory the link points to. On macOS and Windows it compares missing names without regard to case. The two RDB flags may use the same path. Set `--dump ""` to disable the default shutdown snapshot.
 
 ## Startup validation
 

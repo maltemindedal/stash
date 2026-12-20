@@ -3,6 +3,7 @@ package aof
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 )
 
@@ -58,6 +59,9 @@ type LoadStats struct {
 	// that ran into the end of the file, which is what a crash mid-append leaves.
 	// That tail can be discarded without losing anything replayable.
 	TornTail bool
+	// tornFile identifies the file that ended mid-command. Repair must
+	// never replace a different file or discard later appends.
+	tornFile os.FileInfo
 }
 
 // RewriteStats summarizes BGREWRITEAOF payload generation.

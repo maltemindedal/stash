@@ -89,7 +89,7 @@ func (s *Server) initializePersistence(ctx context.Context) error {
 		if stats.TornTail {
 			// New commands are appended to this file, so a torn command left in
 			// place would swallow them on the next restart.
-			if err := aof.TruncateTail(s.cfg.AOFPath, stats.ValidBytes); err != nil {
+			if err := stats.RepairTail(s.cfg.AOFPath); err != nil {
 				return fmt.Errorf("server: discard torn tail of aof %q: %w", s.cfg.AOFPath, err)
 			}
 			s.logger.Warn(

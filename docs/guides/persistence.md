@@ -11,7 +11,7 @@ Stash offers two persistence mechanisms with different coverage. Choose based on
 
 The AOF can represent all supported data types. See the [expiry and version notes](#what-ttls-do-across-a-restart) before using it with bitmaps or HyperLogLog. RDB provides a fast string-only snapshot for startup and the replication handshake. It omits lists, hashes, sets, sorted sets, and streams, and logs the number of skipped keys.
 
-Give the AOF a dedicated path. Startup rejects an AOF that shares a file with `--rdb` or `--dump`, including the default `dump.rdb`. Otherwise shutdown could replace the command log with a string-only snapshot. You can still load and save the same RDB file. Use a private directory and stable paths throughout the run. The startup check cannot prevent another process changing links later.
+Give the AOF a dedicated path. Startup rejects an AOF that shares a file with `--rdb` or `--dump`, including the default `dump.rdb`. Otherwise shutdown could replace the command log with a string-only snapshot. You can still load and save the same RDB file. Use a private directory and stable paths throughout the run. The startup check cannot prevent another process changing links later. On Unix, `link/../new/store` creates `new` under the parent of the directory the link points to. Stash uses that same directory for temporary files and syncs it after a rename.
 
 ## Enable the append-only file
 
@@ -19,7 +19,7 @@ Give the AOF a dedicated path. Startup rejects an AOF that shares a file with `-
 go run ./cmd/stash --port 6379 --aof appendonly.aof --appendfsync everysec
 ```
 
-Stash records durable operations as RESP commands. A `BLPOP` that pops an element is appended as `LPOP`, so a push that serves several blocked clients is followed by one `LPOP` for each. On the next startup, Stash replays the file before opening the listener, so no client can observe a partially restored keyspace. If the file ends in a command that was only partly written, as after a crash in the middle of an append, Stash logs a warning, cuts the file back to the last complete command, and carries on, so commands appended afterwards are never mistaken for the rest of the torn one. Invalid data anywhere before the end of the file is different: see [Repairing a corrupt append-only file](#repairing-a-corrupt-append-only-file).
+Stash records durable operations as RESP commands. A `BLPOP` that pops an element is appended as `LPOP`, so a push that serves several blocked clients is followed by one `LPOP` for each. On the next startup, Stash replays the file before opening the listener, so no client can observe a partially restored keyspace. If the file ends in a command that was only partly written, as after a crash in the middle of an append, Stash logs a warning, keeps the complete commands (or writes an [empty marker](#understand-the-aofrdb-precedence) if there are none) and carries on, so commands appended afterwards are never mistaken for the rest of the torn one. Invalid data anywhere before the end of the file is different: see [Repairing a corrupt append-only file](#repairing-a-corrupt-append-only-file).
 
 With `--maxmemory` set, startup then evicts keys until the keyspace fits the limit (see [Memory limits and eviction](memory-and-eviction.md#memory-pressure-eviction)), including keys an RDB snapshot has just written into the file. Before it accepts a connection, Stash appends a `DEL` of the evicted keys to the file, naming at most 1,024 keys in each, and fsyncs it under every `--appendfsync` policy, so a later start, with or without the limit, does not bring them back. If the append fails, Stash refuses to start with an error naming the file, rather than serve a keyspace the file does not match:
 
@@ -60,6 +60,8 @@ This avoids replaying a stale snapshot over a newer command log.
 
 A completed rewrite of an empty keyspace writes a single `PING` command. It changes no keys on replay and keeps the file non-empty so a restart cannot restore a stale RDB seed. This also applies when all keys expired before the rewrite.
 
+If the first command in a non-empty AOF was cut short, startup has no complete commands to replay. It installs the same `PING` marker with a synced temporary file and an atomic rename. Truncating to zero would let a later restart import an old RDB. If the repair fails, startup stops. A failure before the rename leaves the unfinished command in place. A failure syncing the directory leaves the marker visible, but its name may not survive a crash.
+
 When the AOF file is missing or zero bytes long, Stash loads the RDB snapshot instead. If the snapshot loads any keys, Stash writes them into the AOF before it accepts clients, so they survive later restarts even though every later start skips the RDB snapshot. Each string key with a TTL is written as `SET key value PXAT <deadline>`, keeping the deadline the snapshot gave it. The server logs the step:
 
 ```
@@ -74,8 +76,8 @@ If any of these steps fails, Stash refuses to start with an error naming the AOF
 
 The rename replaces whatever it is renamed over, so Stash writes the keys only into a missing file or an empty regular file:
 
-- If the AOF path is a symbolic link, the keys go to the file the link leads to, which is the file Stash appends to afterwards, and the link stays in place. A link to a file that does not exist yet first gets that file created empty, as opening the AOF would create it. `BGREWRITEAOF` does not follow links yet: its rename replaces the link itself with a regular file in the link's directory.
-- A path that is not a regular file, such as `/dev/null` or `/dev/full`, looks empty, but the rename would put a regular file in its place. With an RDB snapshot that loads keys, Stash refuses to start before it opens the AOF. With no keys to write, it opens such a path as before.
+- If the AOF path is a symbolic link, the keys go to the file the link leads to, which is the file Stash appends to afterwards, and the link stays in place. A link to a file that does not exist yet first gets that file created empty, as opening the AOF would create it. `BGREWRITEAOF` also keeps the link in place. It creates its temporary file beside the resolved target and replaces that target, so later appends stay on the same volume.
+- A path that is not a regular file, such as `/dev/null` or `/dev/full`, looks empty, but the rename would put a regular file in its place. With an RDB snapshot that loads keys, Stash refuses to start before it opens the AOF. Without a seed, Stash can still open such a path for appending. It refuses to rewrite a non-regular file, including through a symbolic link.
 
 ```
 server: write the keys loaded from rdb "dump.rdb" into aof "/dev/null": aof: "/dev/null" is not a regular file, and seeding it would put one in its place

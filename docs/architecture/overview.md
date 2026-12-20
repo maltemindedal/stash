@@ -34,6 +34,10 @@ Holds startup configuration such as host, port, log level, TTL eviction settings
 
 Provides a small `log/slog` initializer so the whole server shares one structured logging setup.
 
+### `internal/persistence`
+
+The AOF and RDB writers use the same parent directory for creation, temporary files and syncing a rename. They leave the order of symbolic links and `..` intact for the filesystem to resolve.
+
 ### `internal/aof`
 
 Owns append-only-file durability.
@@ -117,6 +121,8 @@ The server runs each request through `Handle` with a `server.Call`: the request'
 
 Only AOF replay and the master stream may send `SETBIT.IFTTL` and `PFADD.IFTTL`. Before taking locks, `decodeCall` maps these frames to the existing commands with a storage condition. This preserves key ordering and argument validation. Under the shard lock, `mutateString` checks the condition and captures the inherited deadline. See [recovery contracts](recovery-contracts.md).
 
+A queue-time validation error marks a transaction dirty. Its client state drops all queued commands and stops copying new arguments until the transaction ends. The queue of a valid transaction remains unbounded.
+
 Implemented commands cover strings, bitmaps, HyperLogLog, hashes, lists, sets, sorted sets, geospatial data, streams, transactions, pub/sub, replication handshakes, `WAIT`, `BGREWRITEAOF`, `INFO`, `SLOWLOG`, and `MONITOR`. The `commandSpecs` table registers each command with its handler, argument validator, and replication and durability flags. The [command reference](../reference/commands.md) documents that table for users.
 
 ### `internal/server`
@@ -137,8 +143,8 @@ Current responsibilities:
 - provide a non-blocking connection state machine that buffers reads, parses complete requests, buffers responses, and flushes output incrementally
 - optionally serve all clients from one event-loop goroutine driven by OS readiness notifications (`--event-loop`), dispatching readable and writable sockets through per-connection state machines
 - maintain an active connection registry for shutdown
-- check that the AOF and snapshot files are distinct before recovery, then load persistence before accepting TCP connections
-- seed a missing or zero-byte AOF with the keys loaded from RDB. An empty rewrite emits a replayable `PING` so later starts skip the RDB seed
+- check that the AOF and snapshot files are distinct before recovery, resolving directory links before interpreting `..` even for a missing log, then load persistence before accepting TCP connections
+- seed a missing or zero-byte AOF with the keys loaded from RDB. An empty rewrite or repair of a torn first command atomically installs a replayable `PING` so later starts skip the RDB seed
 - append a `DEL` of the keys the startup `--maxmemory` pass evicts to the AOF, fsynced, before accepting TCP connections, and refuse to start if that append fails
 - build the `record.Recorder`, give it the AOF writer once the file is open and the `replication.Master` as its stream, and pass it to the executor, which records each write through it, a Background unit's `DEL`s included, as the server's own writes
 - maintain monitor and slowlog registries for operational visibility

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/maltemindedal/stash/internal/protocol"
 	"github.com/maltemindedal/stash/internal/storage"
 )
 
@@ -168,6 +169,26 @@ func TestRewriteSwapFailureKeepsBufferedWrites(t *testing.T) {
 	}
 }
 
+func TestRewritesRefuseToReplaceNonRegularFiles(t *testing.T) {
+	link := filepath.Join(t.TempDir(), "device")
+	if err := os.Symlink(os.DevNull, link); err != nil {
+		t.Fatal(err)
+	}
+	w, err := OpenWriter(context.Background(), link, PolicyNo, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A device may reject fsync. This writer has no worker or pending data.
+	defer func() { _ = w.file.Close() }()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // Even a broken implementation must not try to replace a device.
+	for _, start := range []func(context.Context, *storage.Store) error{w.BeginRewrite, w.RequestRewrite} {
+		if err := start(ctx, storage.NewStore()); err == nil || err.Error() != "aof: cannot rewrite a non-regular file" {
+			t.Fatalf("rewrite over a device returned %v", err)
+		}
+	}
+}
+
 // TestBeginRewriteConcurrentWithClose starts rewrites while the writer is being
 // closed. BeginRewrite added to the writer's WaitGroup after releasing the lock
 // that Close's Wait is ordered against, which the race detector reports as a
@@ -270,6 +291,52 @@ func TestLastWriteOKTracksFailuresAndRecovery(t *testing.T) {
 			}
 			if !writer.LastWriteOK() {
 				t.Fatal("LastWriteOK() = false after the file worked again")
+			}
+		})
+	}
+}
+
+func TestTornFirstCommandRepairSurvivesFailedReplacement(t *testing.T) {
+	for _, step := range []string{"rename", "directory sync", "changed file"} {
+		t.Run(step, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "log")
+			const torn = "*2\r\n$4\r\nINCR\r\n"
+			if err := os.WriteFile(path, []byte(torn), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			stats, err := LoadFile(context.Background(), path, func(context.Context, protocol.Value) error {
+				return errors.New("unexpected complete command")
+			})
+			if err != nil || !stats.TornTail || stats.ValidBytes != 0 {
+				t.Fatalf("load = %+v, %v", stats, err)
+			}
+			sentinel := errors.New("simulated failure")
+			want := torn
+			switch step {
+			case "rename":
+				original := renameFile
+				renameFile = func(string, string) error { return sentinel }
+				defer func() { renameFile = original }()
+			case "directory sync":
+				original := syncDir
+				syncDir = func(string) error { return sentinel }
+				defer func() { syncDir = original }()
+				want = "*1\r\n$4\r\nPING\r\n"
+			case "changed file":
+				want += "$1\r\nk\r\n"
+				if err := os.WriteFile(path, []byte(want), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := stats.RepairTail(path); err == nil || (step != "changed file" && !errors.Is(err, sentinel)) {
+				t.Fatalf("repair error = %v", err)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != want {
+				t.Fatalf("file = %q, %v, want %q", got, err, want)
+			}
+			if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
+				t.Fatalf("leftover files = %v, %v", files, err)
 			}
 		})
 	}

@@ -66,11 +66,21 @@ func persistenceTarget(path string) (string, error) {
 		info, err := os.Lstat(path)
 		switch {
 		case errors.Is(err, os.ErrNotExist):
-			if filepath.Dir(path) == path {
+			// Dir and Join clean away a link followed by .., even though
+			// the filesystem walks through the link before moving up.
+			// Split off only the missing name until EvalSymlinks can
+			// resolve the entire existing prefix.
+			dir, name := filepath.Split(path)
+			if dir == "" {
+				dir = "."
+			} else if len(dir) > len(filepath.VolumeName(dir))+1 {
+				dir = dir[:len(dir)-1]
+			}
+			if dir == path {
 				return "", err
 			}
-			suffix = filepath.Join(filepath.Base(path), suffix)
-			path = filepath.Dir(path)
+			suffix = filepath.Join(name, suffix)
+			path = dir
 		case err != nil:
 			return "", err
 		case info.Mode()&os.ModeSymlink != 0:
@@ -80,7 +90,8 @@ func persistenceTarget(path string) (string, error) {
 				return "", err
 			}
 			if !filepath.IsAbs(target) {
-				target = filepath.Join(filepath.Dir(path), target)
+				dir, _ := filepath.Split(path)
+				target = dir + target
 			}
 			path = target
 		default:

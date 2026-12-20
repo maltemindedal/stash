@@ -147,6 +147,8 @@ Positions are stored as 52-bit interleaved geohash scores in a regular sorted se
 | `DISCARD` | – | – |
 | `WATCH <key> [key ...]` | – | – |
 
+A validation error while queuing a command discards the queued arguments immediately. Later valid commands still receive `QUEUED`, but Stash does not retain them. `EXEC` replies with `EXECABORT` and runs none of the commands.
+
 Queued commands propagate and persist individually when `EXEC` runs them. Errors during execution do not roll back earlier commands. A crash can leave only a prefix of those commands in the AOF.
 
 `WATCH` provides optimistic invalidation. If a watched key changes before `EXEC`, the transaction aborts. This includes an empty key name and a live key whose deadline passes before `EXEC`, even if no expiry sweep ran. Repeated `WATCH` calls extend the set of watched keys.

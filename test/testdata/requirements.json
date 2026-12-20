@@ -18,10 +18,22 @@
     "test": "TestExpiringBitmapAndHyperLogLogDoNotReturnAfterRestart"
   },
   {
+    "id": "REC-04",
+    "rule": "Repairing a torn first command cannot reactivate an RDB seed",
+    "package": "test",
+    "test": "TestRepairingATornFirstCommandKeepsTheRDBSeedOut"
+  },
+  {
     "id": "FILE-01",
     "rule": "The AOF and snapshots have distinct destinations",
     "package": "internal/server",
     "test": "TestStartupRejectsOverlappingPersistencePathsBeforeOpeningTheLog"
+  },
+  {
+    "id": "FILE-02",
+    "rule": "Rewriting a linked AOF keeps later appends on its target volume",
+    "package": "test",
+    "test": "TestRewriteKeepsAppendingThroughTheConfiguredSymlink"
   },
   {
     "id": "TX-01",

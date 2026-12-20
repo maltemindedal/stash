@@ -39,6 +39,20 @@ func TestStartupRejectsOverlappingPersistencePathsBeforeOpeningTheLog(t *testing
 	if err := os.Symlink(dir, parent); err != nil {
 		t.Fatal(err)
 	}
+	// In the filesystem, .. follows the link into volume/nested first.
+	// Cleaning the spelling of this path first would instead reach dir.
+	volume := filepath.Join(dir, "volume")
+	if err := os.MkdirAll(filepath.Join(volume, "nested"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hop := filepath.Join(dir, "hop")
+	if err := os.Symlink(filepath.Join("volume", "nested"), hop); err != nil {
+		t.Fatal(err)
+	}
+	indirect := filepath.Join(dir, "indirect")
+	if err := os.Symlink("hop/../indirect-log", indirect); err != nil {
+		t.Fatal(err)
+	}
 	for _, tt := range []struct {
 		name, aof, dump, rdb string
 	}{
@@ -46,6 +60,8 @@ func TestStartupRejectsOverlappingPersistencePathsBeforeOpeningTheLog(t *testing
 		{"same path", path, path, ""},
 		{"input snapshot", path, "", path},
 		{"missing target", link, path, ""},
+		{"parent after directory link", hop + "/../direct-log", filepath.Join(volume, "direct-log"), ""},
+		{"relative link through another link", indirect, filepath.Join(volume, "indirect-log"), ""},
 		{"linked directory", filepath.Join(parent, "log"), path, ""},
 		{"missing directory", filepath.Join(parent, "new", "log"), filepath.Join(dir, "new", "log"), ""},
 	} {

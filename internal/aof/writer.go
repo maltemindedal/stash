@@ -8,41 +8,20 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/maltemindedal/stash/internal/persistence"
 	"github.com/maltemindedal/stash/internal/storage"
 )
 
 var (
 	renameFile = os.Rename
 	removeFile = os.Remove
-	syncDir    = defaultSyncDir
+	syncDir    = persistence.SyncParent
 )
-
-// defaultSyncDir fsyncs the directory containing path so a preceding rename is
-// durable across a crash. On POSIX a rename's new directory entry is not
-// guaranteed to survive a crash until the parent directory's inode is fsynced;
-// without this a crash right after the swap can lose the just-written file. It
-// is a no-op on Windows, where directory handles cannot be synced this way.
-func defaultSyncDir(path string) error {
-	if runtime.GOOS == "windows" {
-		return nil
-	}
-	dir, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	syncErr := dir.Sync()
-	closeErr := dir.Close()
-	if syncErr != nil {
-		return syncErr
-	}
-	return closeErr
-}
 
 const (
 	// pendingFlushSize is how many bytes of commands Append collects under
@@ -69,9 +48,12 @@ type appendFile interface {
 
 // Writer appends RESP payloads to an append-only file and can rewrite it in the background.
 type Writer struct {
-	path   string
-	policy Policy
-	logger *slog.Logger
+	path string
+	// A special file can accept appends but must never be replaced by a
+	// regular file, even when the configured path is a symbolic link.
+	nonRegular bool
+	policy     Policy
+	logger     *slog.Logger
 
 	mu sync.Mutex
 	// file is nil after a rewrite swap could not reopen the file at path. The
@@ -147,27 +129,37 @@ func OpenWriter(ctx context.Context, path string, policy Policy, logger *slog.Lo
 		ctx = context.Background()
 	}
 
-	dir := filepath.Dir(path)
-	if dir == "" {
-		dir = "."
-	}
+	dir := persistence.ParentDir(path)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, fmt.Errorf("aof: create directory %q: %w", dir, err)
 	}
 
-	file, size, err := openAppendOnlyFile(path)
+	file, info, err := openAppendOnlyFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("aof: open %q: %w", path, err)
 	}
 
+	// Open followed any links, including one whose target it just
+	// created. A rewrite must put its temp file and its rename on the
+	// same volume, leaving the configured link in place.
+	regular := info.Mode().IsRegular()
+	if regular {
+		target, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			_ = file.Close()
+			return nil, fmt.Errorf("aof: resolve %q: %w", path, err)
+		}
+		path = target
+	}
 	writer := &Writer{
-		path:    path,
-		policy:  policy,
-		logger:  logger,
-		file:    file,
-		written: size,
-		synced:  size,
-		closeCh: make(chan struct{}),
+		path:       path,
+		nonRegular: !regular,
+		policy:     policy,
+		logger:     logger,
+		file:       file,
+		written:    info.Size(),
+		synced:     info.Size(),
+		closeCh:    make(chan struct{}),
 	}
 	if policy == PolicyEverysec {
 		writer.wg.Add(1)
@@ -310,6 +302,10 @@ func (w *Writer) startRewrite(ctx context.Context, store *storage.Store, again b
 	if w.closing || w.closed {
 		w.mu.Unlock()
 		return ErrClosed
+	}
+	if w.nonRegular {
+		w.mu.Unlock()
+		return errors.New("aof: cannot rewrite a non-regular file")
 	}
 	if w.rewritePending || w.rewriteActive {
 		if again {
@@ -573,10 +569,7 @@ func (w *Writer) runRewrite(ctx context.Context, store *storage.Store) {
 	}
 
 	startedAt := time.Now()
-	dir := filepath.Dir(w.path)
-	if dir == "" {
-		dir = "."
-	}
+	dir := persistence.ParentDir(w.path)
 	tempFile, err := os.CreateTemp(dir, filepath.Base(w.path)+".rewrite-*")
 	if err != nil {
 		w.clearRewriteState(false)
@@ -767,12 +760,13 @@ func (w *Writer) swapRewriteFileLocked(tempPath string) error {
 // the writer had, and if its size is not written, the next flush cuts it back
 // to written, or fails if it is shorter.
 func (w *Writer) reopenLocked() error {
-	file, size, err := openAppendOnlyFile(w.path)
+	file, info, err := openAppendOnlyFile(w.path)
 	if err != nil {
 		w.writeFailed.Store(true)
 		return fmt.Errorf("aof: reopen %q: %w", w.path, err)
 	}
 	w.file = file
+	size := info.Size()
 	if w.adoptSize {
 		// The rewrite was fsynced in full before it was renamed into place.
 		w.written, w.synced = size, size
@@ -819,19 +813,19 @@ func cutAppendOnlyFile(path string, size int64) (err error) {
 }
 
 // openAppendOnlyFile opens path for appending, creating it if needed, and
-// returns its size.
-func openAppendOnlyFile(path string) (*os.File, int64, error) {
+// returns the opened file's identity, type and size.
+func openAppendOnlyFile(path string) (*os.File, os.FileInfo, error) {
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, err
 	}
 	info, err := file.Stat()
 	if err != nil {
 		_ = file.Close()
-		return nil, 0, err
+		return nil, nil, err
 	}
 
-	return file, info.Size(), nil
+	return file, info, nil
 }
 
 func (w *Writer) logInfo(msg string, args ...any) {

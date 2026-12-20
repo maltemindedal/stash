@@ -2346,19 +2346,32 @@ func TestExecutorTransactions(t *testing.T) {
 
 	t.Run("queue-time validation errors abort EXEC", func(t *testing.T) {
 		executor := newTestExecutor()
-		ctx := withClientStateForExecutor(context.Background(), executor, 1)
+		state := newTestClientState(executor, 1)
+		ctx := withClient(context.Background(), state)
 
 		if _, err := executor.Execute(ctx, requestValue("MULTI")); err != nil {
 			t.Fatalf("MULTI error = %v", err)
 		}
+		if _, err := executor.Execute(ctx, requestValue("SET", "before", "discard")); err != nil {
+			t.Fatal(err)
+		}
+		if len(state.TxQueue) != 1 {
+			t.Fatal("expected a command queued before the error")
+		}
 		if _, err := executor.Execute(ctx, requestValue("NOPE")); err == nil || err.Error() != "unknown command \"NOPE\"" {
 			t.Fatalf("unknown command error = %v, want unknown command \"NOPE\"", err)
+		}
+		if state.TxQueue != nil {
+			t.Error("queue retained after validation error")
 		}
 		value, err := executor.Execute(ctx, requestValue("SET", "name", "Stash"))
 		if err != nil {
 			t.Fatalf("queued SET after invalid command error = %v", err)
 		}
 		assertValueEqual(t, value, protocol.SimpleString{Value: "QUEUED"})
+		if state.TxQueue != nil {
+			t.Error("aborted transaction retained later arguments")
+		}
 
 		if _, err := executor.Execute(ctx, requestValue("EXEC")); !errors.Is(err, ErrExecAbort) {
 			t.Fatalf("EXEC error = %v, want ErrExecAbort", err)
