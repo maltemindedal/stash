@@ -48,6 +48,12 @@
     "test": "TestInvalidCommandFramesAbortTheWholeTransaction"
   },
   {
+    "id": "REP-02",
+    "rule": "Replica full resync invalidates watches on installed and removed keys",
+    "package": "test",
+    "test": "TestFullResyncInvalidatesWatchesOnReplacedKeys"
+  },
+  {
     "id": "CAP-01",
     "rule": "Transaction queue limits reject the whole transaction and isolate other clients",
     "package": "test",

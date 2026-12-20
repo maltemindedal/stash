@@ -642,6 +642,9 @@ func (s *Store) eachSnapshotStringLocked(now int64, visit func(key string, value
 //
 // The replacement is applied only after the source snapshot has already been
 // materialized, which makes it suitable for FULLRESYNC-style state replacement.
+// The swap writes each incoming key and removes each live key left out.
+// Report both as Written for WATCH. Only actual sweeps or memory evictions
+// need a separate DEL in the log.
 func (s *Store) ReplaceWith(changes Changes, other *Store) {
 	if s == nil || other == nil {
 		return
@@ -649,22 +652,42 @@ func (s *Store) ReplaceWith(changes Changes, other *Store) {
 
 	other.readLockAllShards()
 	replacement := newShards(len(s.shards))
+	// Save just the names to report. Once installed, the new maps can be
+	// mutated by concurrent writes before callbacks run.
+	var written []string
+	if changes != nil {
+		written = make([]string, 0, other.totalKeyCountLocked())
+	}
 	for i := range other.shards {
 		for key, value := range other.shards[i].data {
 			replacement[s.shardIndex(key)].data[key] = value
+			if changes != nil {
+				written = append(written, key)
+			}
 		}
 	}
 	other.readUnlockAllShards()
 
 	s.writeLockAllShards()
+	now := s.now()
 	for i := range s.shards {
+		if changes != nil {
+			for key, value := range s.shards[i].data {
+				if replacement[i].data[key] == nil && !isExpired(value, now) {
+					written = append(written, key)
+				}
+			}
+		}
 		s.shards[i].data = replacement[i].data
 	}
 	s.recalculateKeyStatsLocked()
 	if s.maxMemoryEnabled() {
-		s.recalculateUsedMemoryLocked(s.now())
+		s.recalculateUsedMemoryLocked(now)
 	}
 	s.writeUnlockAllShardsAndReport(changes)
+	for _, key := range written {
+		changes.KeyChanged(key, Written)
+	}
 }
 
 func (s *Store) totalKeyCountLocked() int {

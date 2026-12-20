@@ -153,7 +153,7 @@ The optional [transaction queue limits](configuration.md#transaction-queues) app
 
 Queued commands propagate and persist individually when `EXEC` runs them. Errors during execution do not roll back earlier commands. A crash can leave only a prefix of those commands in the AOF.
 
-`WATCH` provides optimistic invalidation. If a watched key changes before `EXEC`, the transaction aborts. This includes an empty key name and a live key whose deadline passes before `EXEC`, even if no expiry sweep ran. Repeated `WATCH` calls extend the set of watched keys.
+`WATCH` provides optimistic invalidation. If a watched key changes before `EXEC`, the transaction aborts. This includes an empty key name and a live key whose deadline passes before `EXEC`, even if no expiry sweep ran. Repeated `WATCH` calls extend the set of watched keys. A replica's full resync counts as a write to every key it replaces, adds or removes.
 
 `EXEC` runs alone: no other client's command executes while it does, so a watched key cannot change between `EXEC`'s check and its queued commands, and no other client can observe the transaction half way through. Because of that, a blocking command queued in a transaction does not wait: `BLPOP` on an empty list returns a null array, and `WAIT` returns the number of replicas that have acknowledged so far, as in Redis.
 

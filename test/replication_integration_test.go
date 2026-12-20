@@ -762,6 +762,88 @@ func attachedReplicaForPushes(t *testing.T, cfg config.Config) (*server.Server, 
 	return master, replica, replicaParser, client, clientParser
 }
 
+// startReplicaBeforeSnapshot holds the master's reply to PSYNC so local
+// clients can WATCH keys before the replacement. The returned function
+// waits until the replica has applied the snapshot.
+func startReplicaBeforeSnapshot(t *testing.T, cfg config.Config) (string, func(...storage.StringSnapshotEntry)) {
+	t.Helper()
+	listener, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	cfg.ReplicaOf = listener.Addr().String()
+	var logs synchronizedBuffer
+	addr, stop, errCh := startTestServerWithLogger(t, cfg, slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() {
+		stop()
+		waitForServerStop(t, errCh)
+	})
+	if err := listener.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	parser := protocol.NewParser(conn)
+	send := func(value protocol.Value) {
+		t.Helper()
+		if err := protocol.WriteValue(conn, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := assertReplicaRequest(parser, "PING"); err != nil {
+		t.Fatal(err)
+	}
+	send(protocol.SimpleString{Value: "PONG"})
+	if req, err := decodeReplicaRequest(parser); err != nil || req.Name != "REPLCONF" {
+		t.Fatalf("expected REPLCONF, got %v, %v", req, err)
+	}
+	send(protocol.SimpleString{Value: "OK"})
+	if err := assertReplicaRequest(parser, "PSYNC", "?", "-1"); err != nil {
+		t.Fatal(err)
+	}
+	return addr, func(entries ...storage.StringSnapshotEntry) {
+		t.Helper()
+		snapshot, _ := rdb.BuildSnapshot(entries)
+		send(protocol.SimpleString{Value: "FULLRESYNC test-replid 0"})
+		send(protocol.BulkString{Data: snapshot})
+		waitForLogFragments(t, &logs, 5*time.Second, "applied full resync snapshot")
+	}
+}
+
+func TestFullResyncInvalidatesWatchesOnReplacedKeys(t *testing.T) {
+	forEachNetworkingMode(t, defaultTestConfig(), func(t *testing.T, cfg config.Config) {
+		addr, replace := startReplicaBeforeSnapshot(t, cfg)
+		ok := protocol.SimpleString{Value: "OK"}
+		writer, writerParser := dialClient(t, addr)
+		assertCommandResponse(t, writer, writerParser, ok, "SET", "changed", "old")
+		assertCommandResponse(t, writer, writerParser, ok, "SET", "", "old")
+		watch := func(key string) func(protocol.Value) {
+			conn, parser := dialClient(t, addr)
+			assertCommandResponse(t, conn, parser, ok, "WATCH", key)
+			assertCommandResponse(t, conn, parser, ok, "MULTI")
+			assertCommandResponse(t, conn, parser, protocol.SimpleString{Value: "QUEUED"}, "PING")
+			return func(want protocol.Value) {
+				t.Helper()
+				assertCommandResponse(t, conn, parser, want, "EXEC")
+			}
+		}
+		changed, removed, added, missing := watch("changed"), watch(""), watch("new"), watch("absent")
+		replace(storage.StringSnapshotEntry{Key: "changed", Value: []byte("new")},
+			storage.StringSnapshotEntry{Key: "new", Value: []byte("added")})
+		changed(protocol.Array{Null: true})
+		removed(protocol.Array{Null: true})
+		added(protocol.Array{Null: true})
+		missing(protocol.Array{Elements: []protocol.Value{protocol.SimpleString{Value: "PONG"}}})
+	})
+}
+
 func TestMasterFullResyncTransfersExistingKeyspace(t *testing.T) {
 	forEachNetworkingMode(t, defaultTestConfig(), func(t *testing.T, base config.Config) {
 		masterCfg := base
