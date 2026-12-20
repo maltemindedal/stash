@@ -91,18 +91,18 @@ type Writer struct {
 	syncFailed bool
 	// dirUnsynced is set when a rewrite was renamed into place but its directory
 	// could not be synced. The next sync retries it before it reports success.
-	dirUnsynced    bool
-	rewriteBuffer  bytes.Buffer
-	rewriteActive  bool
-	rewritePending bool
-	// rewriteAgain is set by RequestRewrite while a rewrite is pending or
-	// running: another one starts when that one ends.
-	rewriteAgain bool
-	closed       bool
-	closeErr     error
-	closeOnce    sync.Once
-	closeCh      chan struct{}
-	wg           sync.WaitGroup
+	dirUnsynced   bool
+	rewriteBuffer bytes.Buffer
+	rewriteActive bool
+	// One worker owns all passes until it checks for a queued resync
+	// under mu. Only the interval from snapshot to swap buffers writes.
+	rewriteRunning bool
+	rewriteAgain   *storage.Store
+	closed         bool
+	closeErr       error
+	closeOnce      sync.Once
+	closeCh        chan struct{}
+	wg             sync.WaitGroup
 
 	// closing is set, under mu, before Close waits for background work. Adds to wg
 	// happen under mu and only while closing is false, so they cannot race with
@@ -282,17 +282,14 @@ func (w *Writer) BeginRewrite(ctx context.Context, store *storage.Store) error {
 	return w.startRewrite(ctx, store, false)
 }
 
-// RequestRewrite has the file rewritten from the keyspace store holds now: it
-// starts a background rewrite, or, when one is already pending or running,
-// has another start as soon as that one ends, with that one's context and
-// store. A Replica calls it after a full resync replaced its keyspace: the
-// file holds the history of the keyspace it had before, and a rewrite already
-// in flight may have copied that one.
+// RequestRewrite follows a replica's full resync. The old file describes
+// a different keyspace, so Close waits for the latest request even after
+// cancellation. A rewrite in progress may already have copied the old keys.
 func (w *Writer) RequestRewrite(ctx context.Context, store *storage.Store) error {
 	return w.startRewrite(ctx, store, true)
 }
 
-func (w *Writer) startRewrite(ctx context.Context, store *storage.Store, again bool) error {
+func (w *Writer) startRewrite(ctx context.Context, store *storage.Store, required bool) error {
 	if w == nil {
 		return ErrClosed
 	}
@@ -312,43 +309,37 @@ func (w *Writer) startRewrite(ctx context.Context, store *storage.Store, again b
 		w.mu.Unlock()
 		return errors.New("aof: cannot rewrite a non-regular file")
 	}
-	if w.rewritePending || w.rewriteActive {
-		if again {
-			w.rewriteAgain = true
+	if w.rewriteRunning {
+		if required {
+			w.rewriteAgain = store
 			w.mu.Unlock()
 			return nil
 		}
 		w.mu.Unlock()
 		return ErrRewriteInProgress
 	}
-	w.rewritePending = true
+	w.rewriteRunning = true
 	w.wg.Add(1)
 	w.mu.Unlock()
 
-	go w.runRewrites(ctx, store)
+	go w.runRewrites(ctx, store, required)
 	return nil
 }
 
 // runRewrites runs one rewrite, and then another for as long as RequestRewrite
 // asked for one while the last was in flight.
-func (w *Writer) runRewrites(ctx context.Context, store *storage.Store) {
+func (w *Writer) runRewrites(ctx context.Context, store *storage.Store, required bool) {
 	defer w.wg.Done()
 
-	for {
-		w.runRewrite(ctx, store)
+	for store != nil {
+		w.runRewrite(ctx, store, required)
 
 		w.mu.Lock()
-		// A rewrite someone started since this one ended began after the
-		// request, so it copies the keyspace the request was made for.
-		again := w.rewriteAgain && !w.closing && !w.closed && !w.rewritePending && !w.rewriteActive
-		w.rewriteAgain = false
-		if again {
-			w.rewritePending = true
-		}
+		store = w.rewriteAgain
+		w.rewriteAgain = nil
+		w.rewriteRunning = store != nil
 		w.mu.Unlock()
-		if !again {
-			return
-		}
+		required = true
 	}
 }
 
@@ -568,22 +559,28 @@ func (w *Writer) dropWrittenLocked(n int) int {
 	return done
 }
 
-func (w *Writer) runRewrite(ctx context.Context, store *storage.Store) {
-	select {
-	case <-w.closeCh:
-		w.clearRewriteState(false)
+func (w *Writer) runRewrite(ctx context.Context, store *storage.Store, required bool) {
+	// Optional compaction can stop at shutdown. A replica's new keyspace
+	// has no other record on disk, even when the last append succeeded.
+	cancelled := func() bool {
+		if required {
+			return false
+		}
+		select {
+		case <-w.closeCh:
+			return true
+		default:
+			return ctx.Err() != nil
+		}
+	}
+	if cancelled() {
 		return
-	case <-ctx.Done():
-		w.clearRewriteState(false)
-		return
-	default:
 	}
 
 	startedAt := time.Now()
 	dir := persistence.ParentDir(w.path)
 	tempFile, err := os.CreateTemp(dir, filepath.Base(w.path)+".rewrite-*")
 	if err != nil {
-		w.clearRewriteState(false)
 		w.logError("failed to create rewrite temp file", "path", w.path, "error", err)
 		return
 	}
@@ -597,42 +594,23 @@ func (w *Writer) runRewrite(ctx context.Context, store *storage.Store) {
 		}
 	}()
 
-	activated := false
 	releaseGuard := w.acquireRewriteGuard()
 	image := store.Image(func() {
 		w.mu.Lock()
 		defer w.mu.Unlock()
-		if w.closed {
-			w.rewritePending = false
-			return
-		}
-
 		w.rewriteActive = true
-		w.rewritePending = false
 		w.rewriteBuffer.Reset()
-		activated = true
 	})
 	releaseGuard()
-	if !activated {
+	if cancelled() {
+		w.clearRewriteState()
 		_ = tempFile.Close()
 		return
-	}
-
-	select {
-	case <-w.closeCh:
-		w.clearRewriteState(true)
-		_ = tempFile.Close()
-		return
-	case <-ctx.Done():
-		w.clearRewriteState(true)
-		_ = tempFile.Close()
-		return
-	default:
 	}
 
 	rewriteStats, err := GenerateRewrite(image, tempFile)
 	if err != nil {
-		w.clearRewriteState(true)
+		w.clearRewriteState()
 		_ = tempFile.Close()
 		w.logError("failed to generate rewritten append-only file", "path", w.path, "error", err)
 		return
@@ -659,59 +637,50 @@ func (w *Writer) runRewrite(ctx context.Context, store *storage.Store) {
 	)
 }
 
-func (w *Writer) clearRewriteState(active bool) {
+func (w *Writer) clearRewriteState() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.clearRewriteStateLocked(active)
+	w.clearRewriteStateLocked()
 }
 
-func (w *Writer) clearRewriteStateLocked(active bool) {
-	if active {
-		w.rewriteActive = false
-		if w.rewriteBuffer.Cap() > maxIdlePendingCap {
-			w.rewriteBuffer = bytes.Buffer{}
-		} else {
-			w.rewriteBuffer.Reset()
-		}
+func (w *Writer) clearRewriteStateLocked() {
+	w.rewriteActive = false
+	if w.rewriteBuffer.Cap() > maxIdlePendingCap {
+		w.rewriteBuffer = bytes.Buffer{}
+	} else {
+		w.rewriteBuffer.Reset()
 	}
-	w.rewritePending = false
 }
 
 func (w *Writer) finalizeRewrite(tempFile *os.File, tempPath string) (bool, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	defer w.clearRewriteStateLocked()
 
 	if w.closed {
-		w.clearRewriteStateLocked(true)
 		_ = tempFile.Close()
 		return false, nil
 	}
 	if err := w.appendBufferedRewriteLocked(tempFile); err != nil {
-		w.clearRewriteStateLocked(true)
 		_ = tempFile.Close()
 		return false, fmt.Errorf("write buffered rewrite payload to %q: %w", tempPath, err)
 	}
 	if err := tempFile.Sync(); err != nil {
-		w.clearRewriteStateLocked(true)
 		_ = tempFile.Close()
 		return false, fmt.Errorf("sync rewritten append-only file %q: %w", tempPath, err)
 	}
 	rewritten, err := tempFile.Stat()
 	if err != nil {
-		w.clearRewriteStateLocked(true)
 		_ = tempFile.Close()
 		return false, fmt.Errorf("stat rewritten append-only file %q: %w", tempPath, err)
 	}
 	if err := tempFile.Close(); err != nil {
-		w.clearRewriteStateLocked(true)
 		return false, fmt.Errorf("close rewritten append-only temp file %q: %w", tempPath, err)
 	}
 	if err := w.swapRewriteFileLocked(tempPath, rewritten); err != nil {
-		w.clearRewriteStateLocked(true)
 		return false, err
 	}
 
-	w.clearRewriteStateLocked(true)
 	return true, nil
 }
 

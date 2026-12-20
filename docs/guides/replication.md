@@ -80,7 +80,7 @@ A replica that loses its master, or cannot reach it at startup, waits one second
 
 A replica started with `--aof` appends the commands of the stream to its file, so it can restart without its master. A full resync replaces the replica's dataset, and the file still holds the history of the dataset it replaced, so after every full resync the replica rewrites the file in the background from the dataset it now has, as `BGREWRITEAOF` does. If a rewrite is already running when the resync arrives, another runs when it ends, because the first one may have copied the old dataset.
 
-Until that rewrite has replaced the file, the file is the old history followed by the stream's commands. A replica that stops in that window, cleanly or not, replays both when it next starts, and holds keys its master does not until it attaches again. A rewrite that fails is logged and not tried again: the file stays that way until the next full resync or a `BGREWRITEAOF`.
+Until that rewrite has replaced the file, the file is the old history followed by the stream's commands. A graceful shutdown waits for the latest requested full resync rewrite, including one queued behind an older snapshot. Allow time for the copy and disk writes. A crash or second shutdown signal before replacement can still leave stale keys on restart until the replica attaches again. A rewrite that fails is logged and not tried again: the file stays that way until the next full resync or a `BGREWRITEAOF`.
 
 ## Replicate against a protected master
 

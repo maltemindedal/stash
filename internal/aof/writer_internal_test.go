@@ -453,6 +453,75 @@ func TestFailedFsyncKeepsTheStatusFailedUntilARewrite(t *testing.T) {
 	}
 }
 
+func TestCloseFinishesTheLatestFullResyncRewrite(t *testing.T) {
+	for _, queued := range []bool{false, true} {
+		t.Run(fmt.Sprintf("queued %t", queued), func(t *testing.T) {
+			writer, _, path := openFaultyWriter(t, PolicyAlways)
+			mustAppend(t, writer, setCommand("old", "1"))
+			store := storage.NewStore()
+			if err := store.Set(nil, "first", []byte("2"), 0); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			copied := make(chan struct{})
+			resume := make(chan struct{})
+			var once, release sync.Once
+			unblock := func() { release.Do(func() { close(resume) }) }
+			t.Cleanup(unblock)
+			writer.SetRewriteGuard(func() func() {
+				return func() {
+					once.Do(func() {
+						close(copied)
+						<-resume
+					})
+				}
+			})
+			if err := writer.RequestRewrite(ctx, store); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-copied:
+			case <-time.After(5 * time.Second):
+				t.Fatal("snapshot did not reach the barrier")
+			}
+
+			want := "SET first 2"
+			if queued {
+				next := storage.NewStore()
+				if err := next.Set(nil, "second", []byte("3"), 0); err != nil {
+					t.Fatal(err)
+				}
+				if err := store.ReplaceWith(nil, next); err != nil {
+					t.Fatal(err)
+				}
+				if err := writer.RequestRewrite(ctx, store); err != nil {
+					t.Fatal(err)
+				}
+				want = "SET second 3"
+			}
+			cancel()
+			done := make(chan error, 1)
+			go func() { done <- writer.Close() }()
+			select {
+			case <-writer.closeCh:
+				unblock()
+			case <-time.After(5 * time.Second):
+				t.Fatal("writer did not start closing")
+			}
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("writer did not finish closing")
+			}
+			checkReplay(t, path, want)
+		})
+	}
+}
+
 // TestRewriteKeepsTheCommandsAppendedWhileTheFileFails covers BGREWRITEAOF
 // while the append-only file is failing. The swap flushed the old file's
 // buffered writer first, got its stale error and abandoned the rewrite, and a
@@ -502,7 +571,7 @@ func TestRewriteKeepsTheCommandsAppendedWhileTheFileFails(t *testing.T) {
 			deadline := time.Now().Add(10 * time.Second)
 			for {
 				writer.mu.Lock()
-				done := !writer.rewritePending && !writer.rewriteActive
+				done := !writer.rewriteRunning
 				writer.mu.Unlock()
 				if done {
 					break
@@ -843,7 +912,7 @@ func TestWriterReleasesLargeBuffersAfterWithdrawalAndRewrite(t *testing.T) {
 				t.Fatalf("Append() = %v, want %v", err, wantErr)
 			}
 			setFaults(writer, func() { faulty.failing = false })
-			writer.clearRewriteState(true)
+			writer.clearRewriteState()
 			if cap(writer.pending) > maxIdlePendingCap || writer.rewriteBuffer.Cap() > maxIdlePendingCap {
 				t.Fatalf("idle capacities: pending %d, rewrite %d", cap(writer.pending), writer.rewriteBuffer.Cap())
 			}

@@ -60,6 +60,12 @@
     "test": "TestFullResyncAppliesTheReplicaMemoryLimitBeforeServingTheSnapshot"
   },
   {
+    "id": "REP-04",
+    "rule": "Graceful shutdown waits for the last full resync rewrite",
+    "package": "internal/aof",
+    "test": "TestCloseFinishesTheLatestFullResyncRewrite"
+  },
+  {
     "id": "CAP-01",
     "rule": "Transaction queue limits reject the whole transaction and isolate other clients",
     "package": "test",
