@@ -24,6 +24,9 @@ type Stats struct {
 	// there is no AOF).
 	AOFEnabled     bool
 	AOFLastWriteOK bool
+	// AOFResyncPending reports whether the file still needs a replacement
+	// after full resync, independently of the last append.
+	AOFResyncPending bool
 }
 
 type observedCommand struct {

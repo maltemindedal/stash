@@ -148,10 +148,10 @@ Current responsibilities:
 - append a `DEL` of the keys the startup `--maxmemory` pass evicts to the AOF, fsynced, before accepting TCP connections, and refuse to start if that append fails
 - build the `record.Recorder`, give it the AOF writer once the file is open and the `replication.Master` as its stream, and pass it to the executor, which records each write through it, a Background unit's `DEL`s included, as the server's own writes
 - maintain monitor and slowlog registries for operational visibility
-- expose server stats used by `INFO`
+- expose server stats used by `INFO`, including whether a replica still needs to replace its log after a full resync
 - stop cleanly when the process receives `SIGINT` or `SIGTERM`; a second signal ends the process immediately with the default action, which abandons a shutdown that is stuck
 - on shutdown, stop handing writes to the replicas and give them up to a second to take what is queued for them: the default mode's handlers leave a replica's connection open when the context is cancelled, and the event loop keeps serving the replicas (below). Shutdown ends each replica's stream (`replication.Master.EndStreams`): once the stream has reached the socket, the replica's Client output shuts only the sending side, and shutdown waits for the replica to close its own, because closing the socket with data still in the kernel's send queue lets the replica's next acknowledgement reset the connection and discard that data. It logs a warning when a replica has not closed its connection by the end of the second
-- on a Replica, replace the keyspace with each full resync's snapshot as a Background unit, enforce the replica's memory limit under the shard locks, invalidate watches on installed and removed keys before releasing the gate, and then have the AOF rewritten from it (`aof.Writer.RequestRewrite`), since the file holds the history of the keyspace it replaced
+- on a Replica, replace the keyspace with each full resync's snapshot as a Background unit, enforce the replica's memory limit under the shard locks, invalidate watches on installed and removed keys before releasing the gate, and then have the AOF rewritten from it (`aof.Writer.RequestRewrite`), since the file holds the history of the keyspace it replaced. A single worker handles successive requests and finishes the latest one before closing the writer
 - stop, returning the error, when the accept loop fails with an error that is not temporary; a Replica's link to its Master ends with the server
 
 ### `test`
