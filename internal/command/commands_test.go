@@ -1219,7 +1219,7 @@ func TestInfoPersistence(t *testing.T) {
 
 	t.Run("no server behind the executor reports no AOF and no failure", func(t *testing.T) {
 		text := info(t, newTestExecutor(), "persistence")
-		if want := "# Persistence\r\naof_enabled:0\r\naof_last_write_status:ok\r\n"; text != want {
+		if want := "# Persistence\r\naof_enabled:0\r\naof_last_write_status:ok\r\naof_pending_resync:0\r\n"; text != want {
 			t.Fatalf("INFO persistence = %q, want %q", text, want)
 		}
 	})

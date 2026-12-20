@@ -765,7 +765,7 @@ func attachedReplicaForPushes(t *testing.T, cfg config.Config) (*server.Server, 
 // startReplicaBeforeSnapshot holds the master's reply to PSYNC so local
 // clients can WATCH keys before the replacement. The returned function
 // waits until the replica has applied the snapshot.
-func startReplicaBeforeSnapshot(t *testing.T, cfg config.Config) (string, func(...storage.StringSnapshotEntry)) {
+func startReplicaBeforeSnapshot(t *testing.T, cfg config.Config, alsoWaitFor ...string) (string, func(...storage.StringSnapshotEntry)) {
 	t.Helper()
 	listener, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -814,7 +814,52 @@ func startReplicaBeforeSnapshot(t *testing.T, cfg config.Config) (string, func(.
 		send(protocol.SimpleString{Value: "FULLRESYNC test-replid 0"})
 		send(protocol.BulkString{Data: snapshot})
 		waitForLogFragments(t, &logs, 5*time.Second, "applied full resync snapshot")
+		if len(alsoWaitFor) > 0 {
+			waitForLogFragments(t, &logs, 5*time.Second, alsoWaitFor...)
+		}
 	}
+}
+
+func TestAReplicaReportsAnUnfinishedResyncUntilTheLogIsReplaced(t *testing.T) {
+	forEachNetworkingMode(t, defaultTestConfig(), func(t *testing.T, cfg config.Config) {
+		dir := filepath.Join(t.TempDir(), "data")
+		cfg.AOFPath = filepath.Join(dir, "replica.aof")
+		addr, replace := startReplicaBeforeSnapshot(t, cfg, "failed to create rewrite temp file")
+		conn, parser := dialClient(t, addr)
+		pending := func() string {
+			t.Helper()
+			return infoFields(t, conn, parser, "persistence")["aof_pending_resync"]
+		}
+		if got := pending(); got != "0" {
+			t.Fatalf("pending before full resync = %q", got)
+		}
+
+		// The open file still takes writes, but the rewrite cannot make
+		// a temporary file until its parent directory is back.
+		if err := os.Rename(dir, dir+".held"); err != nil {
+			t.Fatal(err)
+		}
+		replace(storage.StringSnapshotEntry{Key: "fresh", Value: []byte("value")})
+		if err := os.Rename(dir+".held", dir); err != nil {
+			t.Fatal(err)
+		}
+		assertCommandResponse(t, conn, parser, protocol.SimpleString{Value: "OK"}, "SET", "later", "2")
+		if got := pending(); got != "1" {
+			t.Fatalf("pending after an unsuccessful rewrite and a later write = %q", got)
+		}
+		assertEventuallyCommandResponse(t, conn, parser, protocol.SimpleString{Value: "Background append only file rewriting started"}, 5*time.Second, "BGREWRITEAOF")
+		deadline := time.Now().Add(5 * time.Second)
+		for pending() != "0" {
+			if time.Now().After(deadline) {
+				t.Fatal("repair did not clear the pending resync")
+			}
+			time.Sleep(time.Millisecond)
+		}
+		data, err := os.ReadFile(cfg.AOFPath)
+		if err != nil || !bytes.Contains(data, []byte("fresh")) || !bytes.Contains(data, []byte("later")) {
+			t.Fatalf("repaired log = %q, %v", data, err)
+		}
+	})
 }
 
 func TestFullResyncInvalidatesWatchesOnReplacedKeys(t *testing.T) {

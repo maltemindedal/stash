@@ -471,6 +471,9 @@ func TestCloseFinishesTheLatestFullResyncRewrite(t *testing.T) {
 			t.Cleanup(unblock)
 			writer.SetRewriteGuard(func() func() {
 				return func() {
+					if !writer.ResyncPending() {
+						t.Error("resync cleared before its snapshot was installed")
+					}
 					once.Do(func() {
 						close(copied)
 						<-resume
@@ -518,6 +521,47 @@ func TestCloseFinishesTheLatestFullResyncRewrite(t *testing.T) {
 				t.Fatal("writer did not finish closing")
 			}
 			checkReplay(t, path, want)
+		})
+	}
+}
+
+func TestFailedFullResyncRewriteSurvivesALaterFlush(t *testing.T) {
+	for _, repair := range []bool{false, true} {
+		t.Run(fmt.Sprintf("repair %t", repair), func(t *testing.T) {
+			writer, _, path := openFaultyWriter(t, PolicyAlways)
+			mustAppend(t, writer, setCommand("old", "1"))
+			store := storage.NewStore()
+			if err := store.Set(nil, "fresh", []byte("2"), 0); err != nil {
+				t.Fatal(err)
+			}
+			restore := fakeSeam(writer, &renameFile, func(string, string) error { return errSwapStep })
+			defer restore()
+			if err := writer.RequestRewrite(context.Background(), store); err != nil {
+				t.Fatal(err)
+			}
+			writer.wg.Wait()
+			restore()
+			if err := writer.Sync(); err != nil {
+				t.Fatal(err)
+			}
+			if !writer.ResyncPending() {
+				t.Fatal("a successful flush hid the failed full resync")
+			}
+			if !repair {
+				if err := writer.Close(); err == nil || !strings.Contains(err.Error(), "full resync") {
+					t.Fatalf("Close() = %v, want the outstanding full resync error", err)
+				}
+				checkReplay(t, path, "SET old 1")
+				return
+			}
+			if err := writer.BeginRewrite(context.Background(), store); err != nil {
+				t.Fatal(err)
+			}
+			writer.wg.Wait()
+			if writer.ResyncPending() {
+				t.Fatal("successful repair left the full resync pending")
+			}
+			wantReplay(t, writer, path, "SET fresh 2")
 		})
 	}
 }

@@ -533,5 +533,6 @@ func (s *Server) ServerStats() Stats {
 		Replicas:            master.Replicas,
 		AOFEnabled:          writer != nil,
 		AOFLastWriteOK:      writer.LastWriteOK(),
+		AOFResyncPending:    writer.ResyncPending(),
 	}
 }

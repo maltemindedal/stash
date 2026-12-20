@@ -115,6 +115,10 @@ type Writer struct {
 	// how an operator finds out the log has stopped growing; see LastWriteOK.
 	writeFailed atomic.Bool
 
+	// resyncPending stays set across failed rewrites and successful appends
+	// to the old history. INFO reads it without waiting for disk I/O.
+	resyncPending atomic.Bool
+
 	// rewriteGuard, when set, is held across the snapshot a rewrite takes. See
 	// SetRewriteGuard.
 	rewriteGuard func() (release func())
@@ -221,6 +225,12 @@ func (w *Writer) LastWriteOK() bool {
 	return w == nil || !w.writeFailed.Load()
 }
 
+// ResyncPending reports whether a full resync still needs to replace the
+// old log. The last append can succeed while the log has the wrong base.
+func (w *Writer) ResyncPending() bool {
+	return w != nil && w.resyncPending.Load()
+}
+
 // Append writes a payload under the file's fsync policy. Under always it
 // fsyncs the payload before returning, or returns an error with withhold set
 // and leaves the payload out of the file: it is not retried, and any part of it
@@ -265,6 +275,9 @@ func (w *Writer) Close() error {
 	if w.syncFailed {
 		w.closeErr = fmt.Errorf("aof: close %q: %w", w.path, errEarlierSyncFailed)
 	}
+	if w.ResyncPending() {
+		w.closeErr = errors.Join(w.closeErr, fmt.Errorf("aof: close %q: full resync did not replace the previous keyspace on disk", w.path))
+	}
 	if err := w.syncLocked(); err != nil {
 		w.closeErr = errors.Join(w.closeErr, err)
 	}
@@ -304,6 +317,9 @@ func (w *Writer) startRewrite(ctx context.Context, store *storage.Store, require
 	if w.closing || w.closed {
 		w.mu.Unlock()
 		return ErrClosed
+	}
+	if required {
+		w.resyncPending.Store(true)
 	}
 	if w.nonRegular {
 		w.mu.Unlock()
@@ -733,6 +749,11 @@ func (w *Writer) swapRewriteFileLocked(tempPath string, rewritten os.FileInfo) e
 		} else if w.syncFailed {
 			w.writeFailed.Store(true)
 		}
+	}
+	// A queued resync may have arrived after this pass took its image.
+	// Directory sync and reopen failures have their own write status.
+	if replaced && w.rewriteAgain == nil {
+		w.resyncPending.Store(false)
 	}
 	switch {
 	case replaceErr != nil && reopenErr != nil:

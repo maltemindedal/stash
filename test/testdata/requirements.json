@@ -66,6 +66,12 @@
     "test": "TestCloseFinishesTheLatestFullResyncRewrite"
   },
   {
+    "id": "REP-05",
+    "rule": "Report outstanding replica resync until replacement succeeds",
+    "package": "test",
+    "test": "TestAReplicaReportsAnUnfinishedResyncUntilTheLogIsReplaced"
+  },
+  {
     "id": "CAP-01",
     "rule": "Transaction queue limits reject the whole transaction and isolate other clients",
     "package": "test",
