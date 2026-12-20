@@ -36,6 +36,8 @@ go run ./cmd/stash --maxmemory 104857600
 
 `0`, the default, disables the feature entirely and skips the accounting overhead. Negative values are rejected at startup.
 
+Empty key names are eligible for eviction, including during startup. Stash records their removal as a `DEL` with a zero-length key argument and invalidates any client watching that key.
+
 When a write pushes the keyspace over the limit, the store evicts sampled least-recently-used candidates until usage is back at or below the limit. The server also enforces the limit once at startup, after loading an AOF or RDB file and before it accepts connections. With `--aof`, it then appends a `DEL` of the keys this pass evicts to the AOF and fsyncs it under every `--appendfsync` policy, so a later start does not bring them back. If that append fails, the server refuses to start (see [Persistence](persistence.md#enable-the-append-only-file)). When the startup pass evicts keys, it logs how many, the memory in use afterwards, and the limit:
 
 ```

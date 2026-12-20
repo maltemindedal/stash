@@ -9,6 +9,24 @@ import (
 	"time"
 )
 
+func TestAnEmptyKeyCanBeEvictedToMakeRoom(t *testing.T) {
+	store := NewStore()
+	if err := store.Set(nil, "", []byte("v"), 0); err != nil {
+		t.Fatal(err)
+	}
+	store.ConfigureMaxMemory(nil, 64, 1)
+	var evicted evictedKeys
+	if err := store.Set(&evicted, "k", []byte("v"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if len(evicted) != 1 || evicted[0] != "" {
+		t.Fatalf("evicted %q, want only the empty key", evicted)
+	}
+	if used := store.UsedMemory(); used > store.MaxMemory() {
+		t.Fatalf("used %d bytes after eviction", used)
+	}
+}
+
 // TestStoreMaxMemoryEvictsLeastRecentlyUsedKeysToMakeRoom pins the behaviour of a
 // write that does not fit: the least recently used keys go, oldest first, until
 // it does, and the store ends within its limit. The sample is larger than the
