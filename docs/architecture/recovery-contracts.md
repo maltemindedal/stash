@@ -15,6 +15,7 @@ Stash is a single-process teaching server. The [command reference](../reference/
 | TX-01 | Watch every key name, including the empty string. Preserve the earliest live deadline across repeated watches and check it at `EXEC` under the exclusive gate. | An expired value may have disappeared without an observed write. |
 | TX-03 | Abort the whole queue if a complete RESP frame cannot be decoded into a command inside `MULTI`. | A rejected command could leave writes on both sides executable. |
 | REP-02 | Report the keys installed or removed by a full resync to local watchers before `EXEC` may run. | A replica could commit a transaction based on data from the previous keyspace. |
+| REP-03 | Enforce the replica's keyspace limit before releasing the shard locks on a full resync. | A replica could serve an oversized snapshot indefinitely without another write. |
 | CAP-01 | Check configured per-client transaction limits before copying arguments and discard the whole queue on overflow. | Keyspace accounting excludes queued commands. A rejected command must never leave a prefix executable. |
 | QA-01 | Exercise both startup sources with a memory limit, then restart without it. Check the source fixture before starting. | Two AOF cases can pass under different labels while the RDB seed path goes untested. |
 | ORD-01 | Keep write stripes held through recording after releasing shard locks. | Conflicting writes can reach the log in the opposite order to the store. |

@@ -69,13 +69,17 @@ func (s *Store) EnforceMaxMemory(changes Changes) error {
 	s.writeLockAllShards()
 	defer s.writeUnlockAllShardsAndReport(changes)
 
-	limit := s.maxMemory.Load()
-	s.recalculateUsedMemoryLocked(s.now())
-	if s.usedMemory.Load() <= limit {
+	return s.enforceMaxMemoryLocked(s.now())
+}
+
+// Both startup and full resync start with a complete keyspace. No key is
+// protected while making it fit. The caller holds all shard write locks.
+func (s *Store) enforceMaxMemoryLocked(now int64) error {
+	if !s.maxMemoryEnabled() {
 		return nil
 	}
-
-	return s.evictUntilMemoryAtOrBelowLocked(limit, nil)
+	s.recalculateUsedMemoryLocked(now)
+	return s.evictUntilMemoryAtOrBelowLocked(s.maxMemory.Load(), nil)
 }
 
 func (s *Store) approximateValueObjectSize(key string, value *ValueObject) int64 {

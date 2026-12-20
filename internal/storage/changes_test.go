@@ -191,6 +191,27 @@ func TestAFailedWriteReportsNoChange(t *testing.T) {
 	}
 }
 
+func TestReplacementReportsMemoryEvictionsAfterUnlocking(t *testing.T) {
+	store, incoming := NewStore(), NewStore()
+	store.ConfigureMaxMemory(nil, 1, 1)
+	if err := incoming.Set(nil, "", []byte("value"), 0); err != nil {
+		t.Fatal(err)
+	}
+	changes := &heardChanges{store: store}
+	if err := store.ReplaceWith(changes, incoming); err != nil {
+		t.Fatal(err)
+	}
+	if store.UsedMemory() != 0 || store.KeyStats().TotalKeys != 0 {
+		t.Fatalf("retained %d keys using %d bytes", store.KeyStats().TotalKeys, store.UsedMemory())
+	}
+	if len(changes.locked) != 0 || !slices.Contains(changes.heard, keyChange{"", MemoryEvicted}) {
+		t.Fatalf("changes = %v, heard under lock = %v", changes.heard, changes.locked)
+	}
+	if _, found, err := incoming.Get(""); !found || err != nil {
+		t.Fatalf("replacement mutated the source, found = %v, err = %v", found, err)
+	}
+}
+
 func TestReplacementReportsWrittenKeysAfterUnlocking(t *testing.T) {
 	store, incoming := NewStore(), NewStore()
 	for _, key := range []string{"old", "both"} {
@@ -204,7 +225,9 @@ func TestReplacementReportsWrittenKeysAfterUnlocking(t *testing.T) {
 		}
 	}
 	changes := &heardChanges{store: store}
-	store.ReplaceWith(changes, incoming)
+	if err := store.ReplaceWith(changes, incoming); err != nil {
+		t.Fatal(err)
+	}
 	if len(changes.locked) != 0 || len(changes.heard) != 3 {
 		t.Fatalf("changes = %v, heard under lock = %v", changes.heard, changes.locked)
 	}

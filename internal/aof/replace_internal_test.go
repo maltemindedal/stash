@@ -492,7 +492,10 @@ func TestARewriteRequestedWhileOneIsInFlightRunsAgainOnTheNewKeyspace(t *testing
 			if err := replacement.Set(nil, "fresh", []byte("2"), 0); err != nil {
 				t.Fatalf("Set() error = %v", err)
 			}
-			store.ReplaceWith(nil, replacement)
+			if err := store.ReplaceWith(nil, replacement); err != nil {
+				close(proceed)
+				t.Fatal(err)
+			}
 			if err := writer.RequestRewrite(context.Background(), store); err != nil {
 				t.Fatalf("RequestRewrite() error = %v", err)
 			}

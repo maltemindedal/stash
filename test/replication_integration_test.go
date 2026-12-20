@@ -844,6 +844,21 @@ func TestFullResyncInvalidatesWatchesOnReplacedKeys(t *testing.T) {
 	})
 }
 
+func TestFullResyncAppliesTheReplicaMemoryLimitBeforeServingTheSnapshot(t *testing.T) {
+	cfg := defaultTestConfig()
+	cfg.MaxMemory = 64
+	forEachNetworkingMode(t, cfg, func(t *testing.T, cfg config.Config) {
+		addr, replace := startReplicaBeforeSnapshot(t, cfg)
+		conn, parser := dialClient(t, addr)
+		replace(storage.StringSnapshotEntry{Key: "oversized", Value: bytes.Repeat([]byte("x"), 200)})
+		if got := infoFields(t, conn, parser, "memory")["used_memory"]; got != "0" {
+			t.Fatalf("used_memory = %s after full resync, want zero after eviction", got)
+		}
+		assertCommandResponse(t, conn, parser, protocol.BulkString{Null: true}, "GET", "oversized")
+		assertCommandResponse(t, conn, parser, protocol.SimpleString{Value: "OK"}, "SET", "k", "v")
+	})
+}
+
 func TestMasterFullResyncTransfersExistingKeyspace(t *testing.T) {
 	forEachNetworkingMode(t, defaultTestConfig(), func(t *testing.T, base config.Config) {
 		masterCfg := base

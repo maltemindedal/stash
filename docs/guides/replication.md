@@ -8,7 +8,7 @@ Stash uses a subset of the Redis replication handshake (`REPLCONF`, `PSYNC`). It
 
 For example, run `RPUSH list one` before a replica attaches, then `RPUSH list two` and `WAIT 1 1000` on the same connection after it attaches. Even when the reply is 1, the master holds both elements and the replica has only `two`.
 
-Replicas also accept local writes and can evict keys independently under memory pressure. Reads may be stale while the link is down. On full resync, a replica invalidates local watches on all keys installed by the snapshot and live keys it removes. A key missing both before and after the swap does not abort a transaction. Keep the master authoritative and use a separate backup for recovery.
+Replicas also accept local writes and can evict keys independently under memory pressure. A replica applies its own `--maxmemory` limit before serving the new snapshot, so even a successful sync can leave it with fewer keys than the master. Reads may be stale while the link is down. On full resync, a replica invalidates local watches on all keys installed by the snapshot and live keys it removes. A key missing both before and after the swap does not abort a transaction. Keep the master authoritative and use a separate backup for recovery.
 
 ## Start a master and a replica
 

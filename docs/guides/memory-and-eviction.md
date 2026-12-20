@@ -79,7 +79,7 @@ Each eviction's `DEL` reaches the AOF and the replicas after every earlier write
 
 The startup pass runs before any client or replica connects, so its `DEL` reaches only the AOF. It still counts toward `master_repl_offset`, as the `DEL` of every eviction a master makes does. A replica that attaches later receives the keyspace without the evicted keys in its full resync.
 
-A replica runs its own `--maxmemory` enforcement and active TTL loop, so it can drop keys without an instruction from the master. If an eviction occurs while the replica applies a replicated command, the replica records the eviction in its own AOF but does not send it upstream or to other replicas. An eviction triggered by the replica itself is a local write. Set `--maxmemory` no lower on a replica than on its master, or the replica may drop keys that the master still holds.
+A replica runs its own `--maxmemory` enforcement and active TTL loop, so it can drop keys without an instruction from the master. On a full resync it evicts from the incoming keyspace before serving it. If an eviction occurs while the replica applies a replicated command, the replica records the eviction in its own AOF but does not send it upstream or to other replicas. An eviction triggered by the replica itself is a local write. Set `--maxmemory` no lower on a replica than on its master, or the replica may drop keys that the master still holds.
 
 ## Compact encodings
 

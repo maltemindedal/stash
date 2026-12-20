@@ -645,9 +645,10 @@ func (s *Store) eachSnapshotStringLocked(now int64, visit func(key string, value
 // The swap writes each incoming key and removes each live key left out.
 // Report both as Written for WATCH. Only actual sweeps or memory evictions
 // need a separate DEL in the log.
-func (s *Store) ReplaceWith(changes Changes, other *Store) {
+// Enforce the destination limit before readers can see any incoming key.
+func (s *Store) ReplaceWith(changes Changes, other *Store) error {
 	if s == nil || other == nil {
-		return
+		return nil
 	}
 
 	other.readLockAllShards()
@@ -681,13 +682,12 @@ func (s *Store) ReplaceWith(changes Changes, other *Store) {
 		s.shards[i].data = replacement[i].data
 	}
 	s.recalculateKeyStatsLocked()
-	if s.maxMemoryEnabled() {
-		s.recalculateUsedMemoryLocked(now)
-	}
+	err := s.enforceMaxMemoryLocked(now)
 	s.writeUnlockAllShardsAndReport(changes)
 	for _, key := range written {
 		changes.KeyChanged(key, Written)
 	}
+	return err
 }
 
 func (s *Store) totalKeyCountLocked() int {

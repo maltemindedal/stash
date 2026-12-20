@@ -145,7 +145,10 @@ func TestEveryFrameCountedWhileAReplicaAttachesIsBelowItsBaseOrSentToIt(t *testi
 					t.Fatalf("Set() error = %v", err)
 				}
 				run(func(int) bool {
-					store.ReplaceWith(nil, snapshot) // holding no sequencer lock
+					if err := store.ReplaceWith(nil, snapshot); err != nil { // holding no sequencer lock
+						t.Errorf("ReplaceWith: %v", err)
+						return false
+					}
 					return true
 				})
 			}
