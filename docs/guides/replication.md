@@ -109,7 +109,7 @@ In `--event-loop` mode, `WAIT` returns an error if it would have to block. Comma
 
 ## What gets replicated
 
-Commands that mutate state are forwarded to replicas; read commands are not. Two cases are deliberately asymmetric:
+The stream carries changes to state. When an increment keeps a live counter’s TTL, the master sends `SET key result PXAT deadline`. This preserves the deadline even if the replica processes the frame after expiry. Two commands have different replication and persistence rules.
 
 - **`PUBLISH` is replicated but not persisted.** It mutates no durable state, but subscribers connected to a replica should still receive the message.
 - **`XADD` is persisted but not replicated.** Stream writes reach the AOF but are not currently forwarded.

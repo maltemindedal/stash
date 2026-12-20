@@ -51,7 +51,7 @@ What Stash refuses, as soon as the part of the request that shows it has arrived
 - Relative `EX`/`PX` expirations are rewritten to an absolute `PXAT` frame before replication and AOF logging, so replicas and AOF replay anchor the TTL to the master's clock instead of restarting it.
 - `GET` on a missing key returns a null bulk string.
 - `DEL` ignores missing keys and returns the number of keys removed.
-- `INCR` initializes a missing key to `1` and operates on base-10 signed 64-bit integer strings.
+- `INCR` initializes a missing key to `1` and operates on base-10 signed 64-bit integer strings. It keeps a live key’s TTL. In that case the AOF and replicas receive `SET key result PXAT deadline` so a delayed increment cannot recreate the key after expiry. Otherwise they receive `INCR`.
 
 ## Bitmaps
 

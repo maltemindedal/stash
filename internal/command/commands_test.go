@@ -722,6 +722,23 @@ func TestExecutorExecute(t *testing.T) {
 }
 
 func TestExecutorDetailedPropagation(t *testing.T) {
+	t.Run("INCR records the value and the deadline it inherited", func(t *testing.T) {
+		executor := newTestExecutor()
+		ctx := clientContext(executor)
+		deadline := strconv.FormatInt(time.Now().Add(time.Hour).UnixMilli(), 10)
+		if _, err := executor.Execute(ctx, requestValue("SET", "n", "9", "PXAT", deadline)); err != nil {
+			t.Fatal(err)
+		}
+		result, err := handle(ctx, executor, requestValue("INCR", "n"), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertValueEqual(t, result.Responses[0], protocol.Integer{Value: 10})
+		for _, dest := range []record.Dest{record.ToAOF, record.ToReplicas} {
+			assertPropagationFrames(t, result.Write.Frames(dest), requestValue("SET", "n", "10", "PXAT", deadline))
+		}
+	})
+
 	t.Run("SET returns its command frame", func(t *testing.T) {
 		executor := newTestExecutor()
 

@@ -144,6 +144,8 @@ Under `always`, the two conditions that only `BGREWRITEAOF` clears make every wr
 
 Relative expirations (`SET key value EX 60`) are rewritten to an absolute `PXAT` frame before being written to the AOF. Replay therefore anchors the TTL to the original clock rather than restarting the countdown, and keys that expired while the server was down are dropped instead of being resurrected with a fresh lease. This also holds after `BGREWRITEAOF`, which writes each string key with a TTL as `SET key value PXAT <deadline>`, and for the keys an RDB snapshot loads into a missing or empty AOF, which are written the same way (see [Understand the AOF/RDB precedence](#understand-the-aofrdb-precedence)).
 
+An `INCR` that inherits a TTL records the resulting number and that same deadline as `SET key number PXAT deadline`. An increment after expiry starts a persistent counter at 1. Older files that contain only a bare `INCR` after an expiring `SET` cannot distinguish these two histories. Replaying them after the deadline can bring back an expired counter. If the running state is still correct, back up the original and complete a `BGREWRITEAOF` before restarting. Verify the replacement on a copy. An upgrade cannot recover missing history.
+
 ## Related
 
 - [Configuration reference](../reference/configuration.md) lists flag defaults and validation rules.
