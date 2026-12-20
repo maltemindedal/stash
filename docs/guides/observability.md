@@ -15,7 +15,7 @@ redis-cli -p 6379 INFO memory
 | `memory` | `used_memory`, `maxmemory`, Go heap stats, key counts per value kind |
 | `replication` | `role`, replication IDs and offsets, connected replicas |
 | `clients` | `connected_clients`, `monitoring_clients`, `total_commands_processed` |
-| `persistence` | `aof_enabled`, `aof_last_write_status`, `aof_pending_resync`, `aof_pending_repair` |
+| `persistence` | `aof_enabled`, `aof_last_write_status`, `aof_pending_resync`, `aof_pending_repair`, `aof_buffer_length`, `aof_rewrite_buffer_length` |
 | `default` / `all` | All of the above |
 
 An unrecognized section name returns an error rather than an empty response.
@@ -28,7 +28,11 @@ aof_enabled:1
 aof_last_write_status:ok
 aof_pending_resync:0
 aof_pending_repair:0
+aof_buffer_length:0
+aof_rewrite_buffer_length:0
 ```
+
+`aof_buffer_length` counts bytes awaiting a complete file write, including the full frame that must be retried after a partial write. It falls as the file takes complete frames. A zero value does not imply a successful fsync. `aof_rewrite_buffer_length` counts bytes retained since the active rewrite took its snapshot. The same bytes can appear in both buffers. These are independent samples of payload sizes, excluding spare capacity and the snapshot itself. Both are zero when the AOF is disabled.
 
 Under `always`, `aof_pending_repair:1` means an applied change was withheld from the log. New durable client writes are blocked even if the latest I/O succeeded. Check the [repair procedure](persistence.md#watching-for-write-failures) before rebuilding the file from memory.
 

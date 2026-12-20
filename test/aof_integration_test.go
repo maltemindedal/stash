@@ -1262,7 +1262,7 @@ func TestInfoPersistenceReportsTheAOF(t *testing.T) {
 
 		t.Run("with an append-only file", func(t *testing.T) {
 			text := infoPersistence(t, aofConfig(base, filepath.Join(t.TempDir(), "appendonly.aof")))
-			for _, want := range []string{"# Persistence", "aof_enabled:1", "aof_last_write_status:ok", "aof_pending_repair:0"} {
+			for _, want := range []string{"# Persistence", "aof_enabled:1", "aof_last_write_status:ok", "aof_pending_repair:0", "aof_buffer_length:0", "aof_rewrite_buffer_length:0"} {
 				if !strings.Contains(text, want) {
 					t.Fatalf("INFO persistence = %q, missing %q", text, want)
 				}
@@ -1271,7 +1271,7 @@ func TestInfoPersistenceReportsTheAOF(t *testing.T) {
 
 		t.Run("without one", func(t *testing.T) {
 			text := infoPersistence(t, base)
-			for _, want := range []string{"# Persistence", "aof_enabled:0", "aof_last_write_status:ok", "aof_pending_repair:0"} {
+			for _, want := range []string{"# Persistence", "aof_enabled:0", "aof_last_write_status:ok", "aof_pending_repair:0", "aof_buffer_length:0", "aof_rewrite_buffer_length:0"} {
 				if !strings.Contains(text, want) {
 					t.Fatalf("INFO persistence = %q, missing %q", text, want)
 				}

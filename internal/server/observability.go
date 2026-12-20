@@ -28,7 +28,9 @@ type Stats struct {
 	// after full resync, independently of the last append.
 	AOFResyncPending bool
 	// AOFRepairPending blocks client writes after a withheld append.
-	AOFRepairPending bool
+	AOFRepairPending       bool
+	AOFBufferLength        int64
+	AOFRewriteBufferLength int64
 }
 
 type observedCommand struct {

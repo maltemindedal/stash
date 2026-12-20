@@ -63,6 +63,10 @@ type Writer struct {
 	// failed write is retried by the next flush, ahead of later commands,
 	// instead of being dropped.
 	pending []byte
+	// Publish lengths, not capacities. INFO must not wait on a file write
+	// or a rewrite swap holding mu to see the backlog.
+	pendingBytes atomic.Int64
+	rewriteBytes atomic.Int64
 	// ends holds where each payload in pending ends, ascending. A write that
 	// fails part way still counts the payloads it wrote in full, so the next
 	// attempt starts after them.
@@ -237,6 +241,15 @@ func (w *Writer) ResyncPending() bool {
 	return w != nil && w.resyncPending.Load()
 }
 
+// BufferLengths returns bytes awaiting a complete file write and bytes
+// retained for a rewrite, sampled independently. A frame can be in both.
+func (w *Writer) BufferLengths() (pending, rewrite int64) {
+	if w == nil {
+		return 0, 0
+	}
+	return w.pendingBytes.Load(), w.rewriteBytes.Load()
+}
+
 // RepairPending reports whether client writes must wait for a rewrite
 // that captures a mutation withheld under always.
 func (w *Writer) RepairPending() bool {
@@ -402,11 +415,13 @@ func (w *Writer) append(payload []byte, syncNow bool) (err error) {
 	// fails.
 	rewriteLen := w.rewriteBuffer.Len()
 	w.pending = append(w.pending, payload...)
+	w.pendingBytes.Store(int64(len(w.pending)))
 	w.ends = append(w.ends, len(w.pending))
 	if w.rewriteActive {
 		if _, err := w.rewriteBuffer.Write(payload); err != nil {
 			return fmt.Errorf("aof: buffer rewrite payload for %q: %w", w.path, err)
 		}
+		w.rewriteBytes.Store(int64(w.rewriteBuffer.Len()))
 	}
 	switch {
 	case syncNow:
@@ -435,6 +450,7 @@ func (w *Writer) append(payload []byte, syncNow bool) (err error) {
 func (w *Writer) withdrawLocked(size int, rewriteLen int) {
 	if len(w.pending) > 0 {
 		w.pending = w.pending[:len(w.pending)-size]
+		w.pendingBytes.Store(int64(len(w.pending)))
 		w.ends = w.ends[:len(w.ends)-1]
 		if len(w.pending) == 0 {
 			w.resetPendingLocked()
@@ -445,6 +461,7 @@ func (w *Writer) withdrawLocked(size int, rewriteLen int) {
 		w.tornTail = true
 	}
 	w.rewriteBuffer.Truncate(rewriteLen)
+	w.rewriteBytes.Store(int64(rewriteLen))
 	// If the cut fails here, the next Append under always or flush tries again
 	// first.
 	w.cutTornTailLocked()
@@ -569,6 +586,7 @@ func (w *Writer) flushLocked() error {
 }
 
 func (w *Writer) resetPendingLocked() {
+	w.pendingBytes.Store(0)
 	if cap(w.pending) > maxIdlePendingCap {
 		w.pending, w.ends = nil, nil
 	} else {
@@ -587,6 +605,7 @@ func (w *Writer) dropWrittenLocked(n int) int {
 	done := w.ends[whole-1]
 	w.written += int64(done)
 	w.pending = w.pending[:copy(w.pending, w.pending[done:])]
+	w.pendingBytes.Store(int64(len(w.pending)))
 	w.ends = w.ends[:copy(w.ends, w.ends[whole:])]
 	for i := range w.ends {
 		w.ends[i] -= done
@@ -682,6 +701,7 @@ func (w *Writer) clearRewriteState() {
 func (w *Writer) clearRewriteStateLocked() {
 	w.rewriteActive = false
 	w.rewriteMissedWrite = false
+	w.rewriteBytes.Store(0)
 	if w.rewriteBuffer.Cap() > maxIdlePendingCap {
 		w.rewriteBuffer = bytes.Buffer{}
 	} else {
@@ -750,6 +770,7 @@ func (w *Writer) swapRewriteFileLocked(tempPath string, rewritten os.FileInfo) e
 		// The rewrite was written and fsynced in full. Writing the pending
 		// commands to it would repeat them.
 		w.pending, w.ends = nil, nil
+		w.pendingBytes.Store(0)
 		w.tornTail = false
 		w.identity = rewritten
 		w.written, w.synced = rewritten.Size(), rewritten.Size()
