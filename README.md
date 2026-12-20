@@ -1,8 +1,8 @@
 # Stash
 
-A Redis-compatible key-value store written from scratch in Go, for people who want to read a database implementation rather than depend on one.
+A key-value store built with the Go standard library. Supports a [subset of Redis commands](docs/reference/commands.md) over RESP2, including transactions, and replicates data between servers.
 
-Stash speaks a [subset of Redis commands](docs/reference/commands.md) over RESP2 and TCP. Use `redis-cli` in RESP2 mode or a client that can skip unsupported setup commands such as `HELLO`. It implements strings, bitmaps, HyperLogLog, hashes, lists, sets, sorted sets, geospatial queries, and streams on a sharded in-memory store. It also supports append-only-file durability, RDB snapshots, master/replica replication, transactions, and pub/sub. The entire server builds from the Go standard library, with no external dependencies.
+Connect over TCP with `redis-cli` in RESP2 mode or a client that can skip unsupported setup commands such as `HELLO`. Stash implements strings, bitmaps, HyperLogLog, hashes, lists, sets, sorted sets, geospatial queries, and streams on a sharded in-memory store. It also supports append-only-file durability, RDB snapshots and pub/sub.
 
 ## Quick start
 
