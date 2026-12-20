@@ -311,9 +311,10 @@ func TestSnapshotEncodingKeepsAllocationsCloseToTheLivePayload(t *testing.T) {
 	// Many values bigger than the old per-key estimate forced repeated copies
 	// of the growing payload during full resync. Expired values need no room.
 	value := bytes.Repeat([]byte("v"), 1024)
-	entries := make([]storage.StringSnapshotEntry, 4096)
-	for i := range entries {
-		entries[i] = storage.StringSnapshotEntry{Key: strconv.Itoa(i), Value: value}
+	const liveKeys = 4096
+	entries := make([]storage.StringSnapshotEntry, 0, liveKeys+1)
+	for i := 0; i < liveKeys; i++ {
+		entries = append(entries, storage.StringSnapshotEntry{Key: strconv.Itoa(i), Value: value})
 	}
 	liveSize := SnapshotSize(entries)
 	entries = append(entries, storage.StringSnapshotEntry{Key: "expired", Value: make([]byte, 8<<20), ExpiresAt: 1})
