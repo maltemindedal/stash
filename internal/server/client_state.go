@@ -265,11 +265,16 @@ func (s *ClientState) InTransactionActive() bool {
 	return s.InTransaction
 }
 
-// EnqueueCommand appends a command to the transaction queue.
+// EnqueueCommand copies a command into the queue unless EXEC must abort.
 func (s *ClientState) EnqueueCommand(name string, args [][]byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	// Later valid commands still get QUEUED, but EXEC must abort after
+	// a queue-time error. Do not copy arguments that can never run.
+	if s.TxDirty {
+		return
+	}
 	queuedArgs := make([][]byte, 0, len(args))
 	for _, arg := range args {
 		queuedArgs = append(queuedArgs, bytes.Clone(arg))
@@ -430,6 +435,7 @@ func (s *ClientState) MarkTransactionDirty() {
 	defer s.mu.Unlock()
 
 	s.TxDirty = true
+	s.TxQueue = nil
 }
 
 func (s *ClientState) addWatchedKey(key string) {

@@ -97,8 +97,6 @@ func TestClientStateTransactionLifecycle(t *testing.T) {
 			t.Fatal("BeginTransaction() = false, want true")
 		}
 		state.EnqueueCommand("SET", [][]byte{[]byte("name"), []byte("Stash")})
-		state.MarkTransactionDirty()
-
 		queued := state.DrainTransaction()
 		if len(queued) != 1 {
 			t.Fatalf("len(queued) = %d, want 1", len(queued))
@@ -114,6 +112,20 @@ func TestClientStateTransactionLifecycle(t *testing.T) {
 		}
 		if state.TxQueue != nil {
 			t.Fatalf("TxQueue = %#v after drain, want nil", state.TxQueue)
+		}
+	})
+
+	t.Run("DrainTransaction clears a dirty transaction without returning commands", func(t *testing.T) {
+		state := &ClientState{}
+		state.BeginTransaction()
+		state.EnqueueCommand("GET", [][]byte{[]byte("name")})
+		state.MarkTransactionDirty()
+		state.EnqueueCommand("GET", [][]byte{[]byte("other")})
+		if queued := state.DrainTransaction(); queued != nil {
+			t.Fatalf("drained invalid queue: %#v", queued)
+		}
+		if state.TransactionDirty() || state.InTransactionActive() {
+			t.Fatal("transaction flags survived drain")
 		}
 	})
 
