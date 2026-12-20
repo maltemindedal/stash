@@ -28,9 +28,8 @@ const (
 	// everysec before it writes them to the file, so that between the
 	// once-a-second fsyncs commands reach the OS a few kilobytes at a time.
 	pendingFlushSize = 4096
-	// maxIdlePendingCap is the largest buffer the writer keeps for pending
-	// commands once they are written. One grown past it, by a large command or
-	// by commands held through a write failure, is released.
+	// maxIdlePendingCap limits each idle buffer the writer keeps for reuse
+	// after flushing or withdrawing commands, or finishing a rewrite.
 	maxIdlePendingCap = 1 << 20
 )
 
@@ -410,6 +409,9 @@ func (w *Writer) withdrawLocked(size int, rewriteLen int) {
 	if len(w.pending) > 0 {
 		w.pending = w.pending[:len(w.pending)-size]
 		w.ends = w.ends[:len(w.ends)-1]
+		if len(w.pending) == 0 {
+			w.resetPendingLocked()
+		}
 	} else {
 		w.written -= int64(size)
 		w.synced = min(w.synced, w.written)
@@ -535,13 +537,16 @@ func (w *Writer) flushLocked() error {
 		return fmt.Errorf("aof: write %q: %w", w.path, err)
 	}
 	w.written += int64(n)
+	w.resetPendingLocked()
+	return nil
+}
+
+func (w *Writer) resetPendingLocked() {
 	if cap(w.pending) > maxIdlePendingCap {
 		w.pending, w.ends = nil, nil
 	} else {
 		w.pending, w.ends = w.pending[:0], w.ends[:0]
 	}
-
-	return nil
 }
 
 // dropWrittenLocked counts as written the payloads at the front of pending that
@@ -663,7 +668,11 @@ func (w *Writer) clearRewriteState(active bool) {
 func (w *Writer) clearRewriteStateLocked(active bool) {
 	if active {
 		w.rewriteActive = false
-		w.rewriteBuffer.Reset()
+		if w.rewriteBuffer.Cap() > maxIdlePendingCap {
+			w.rewriteBuffer = bytes.Buffer{}
+		} else {
+			w.rewriteBuffer.Reset()
+		}
 	}
 	w.rewritePending = false
 }

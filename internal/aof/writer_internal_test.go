@@ -826,6 +826,39 @@ func TestEverysecWritesCommandsOnceTheyFillTheFlushSize(t *testing.T) {
 	}
 }
 
+func TestWriterReleasesLargeBuffersAfterWithdrawalAndRewrite(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("write fails %t", failed), func(t *testing.T) {
+			writer, faulty, path := openFaultyWriter(t, PolicyAlways)
+			setFaults(writer, func() {
+				writer.rewriteActive = true
+				faulty.failing = failed
+			})
+			command := setCommand("big", strings.Repeat("x", maxIdlePendingCap+1))
+			var wantErr error
+			if failed {
+				wantErr = errDiskFull
+			}
+			if _, err := writer.Append(command); !errors.Is(err, wantErr) {
+				t.Fatalf("Append() = %v, want %v", err, wantErr)
+			}
+			setFaults(writer, func() { faulty.failing = false })
+			writer.clearRewriteState(true)
+			if cap(writer.pending) > maxIdlePendingCap || writer.rewriteBuffer.Cap() > maxIdlePendingCap {
+				t.Fatalf("idle capacities: pending %d, rewrite %d", cap(writer.pending), writer.rewriteBuffer.Cap())
+			}
+			mustAppend(t, writer, setCommand("next", "ok"))
+			want := len(setCommand("next", "ok"))
+			if !failed {
+				want += len(command)
+			}
+			if size := fileSize(t, path); size != int64(want) {
+				t.Fatalf("log size = %d, want %d", size, want)
+			}
+		})
+	}
+}
+
 // TestWriterReleasesAPendingBufferGrownPastItsIdleCap pins that the buffer for
 // pending commands is kept for reuse after a write, unless a large command or a
 // long write failure grew it past maxIdlePendingCap.
