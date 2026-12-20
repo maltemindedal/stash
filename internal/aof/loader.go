@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 
 	"github.com/maltemindedal/stash/internal/protocol"
+	"github.com/maltemindedal/stash/internal/storage"
 )
 
 // LoadFile replays RESP-encoded commands from an append-only file.
@@ -46,6 +48,14 @@ func LoadFile(ctx context.Context, path string, replay func(context.Context, pro
 				// anything after the last complete command, that is one unfinished
 				// command, and it runs to the end of the file.
 				if counter.n > stats.ValidBytes {
+					info, err := file.Stat()
+					if err != nil {
+						return stats, fmt.Errorf("aof: inspect torn file %q: %w", path, err)
+					}
+					if info.Size() != counter.n {
+						return stats, fmt.Errorf("aof: size of %q changed during replay", path)
+					}
+					stats.tornFile = info
 					stats.TornTail = true
 					stats.TruncatedTail = true
 				}
@@ -78,10 +88,33 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// TruncateTail cuts the append-only file to size bytes and syncs it. Startup uses
-// it to drop an unfinished trailing command (LoadStats.TornTail), so that the
-// commands appended next follow the last complete one instead of being read as
-// the rest of the torn command on the following restart.
+// RepairTail discards the unfinished command LoadFile found. Startup owns
+// the file exclusively until the writer opens. If no complete command is
+// left, truncating first would make the next start import an old RDB. Swap
+// in the same no-op as an empty rewrite without ever publishing zero bytes.
+func (stats LoadStats) RepairTail(path string) error {
+	if !stats.TornTail {
+		return nil
+	}
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return fmt.Errorf("aof: resolve torn file %q: %w", path, err)
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		return fmt.Errorf("aof: inspect torn file %q: %w", path, err)
+	}
+	if stats.tornFile == nil || !info.Mode().IsRegular() || !os.SameFile(info, stats.tornFile) || info.Size() != stats.tornFile.Size() {
+		return fmt.Errorf("aof: refusing to repair %q: expected the regular file loaded at startup with the same size", path)
+	}
+	if stats.ValidBytes > 0 {
+		return TruncateTail(target, stats.ValidBytes)
+	}
+	_, err = installImage(target, &storage.Image{})
+	return err
+}
+
+// TruncateTail cuts the append-only file to size bytes and syncs it.
 func TruncateTail(path string, size int64) (err error) {
 	file, err := os.OpenFile(path, os.O_WRONLY, 0)
 	if err != nil {

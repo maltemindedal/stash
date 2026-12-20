@@ -89,6 +89,12 @@ func SeedFile(path string, img *storage.Image) (stats RewriteStats, err error) {
 		return RewriteStats{}, fmt.Errorf("aof: %q already holds %d bytes, and seeding it would replace them", path, info.Size())
 	}
 
+	return installImage(path, img)
+}
+
+// installImage writes a complete startup image before replacing path.
+// The caller has resolved links and checked that the target may be replaced.
+func installImage(path string, img *storage.Image) (stats RewriteStats, err error) {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return RewriteStats{}, fmt.Errorf("aof: create directory %q: %w", dir, err)

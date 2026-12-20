@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/maltemindedal/stash/internal/protocol"
 	"github.com/maltemindedal/stash/internal/storage"
 )
 
@@ -270,6 +271,52 @@ func TestLastWriteOKTracksFailuresAndRecovery(t *testing.T) {
 			}
 			if !writer.LastWriteOK() {
 				t.Fatal("LastWriteOK() = false after the file worked again")
+			}
+		})
+	}
+}
+
+func TestTornFirstCommandRepairSurvivesFailedReplacement(t *testing.T) {
+	for _, step := range []string{"rename", "directory sync", "changed file"} {
+		t.Run(step, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "log")
+			const torn = "*2\r\n$4\r\nINCR\r\n"
+			if err := os.WriteFile(path, []byte(torn), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			stats, err := LoadFile(context.Background(), path, func(context.Context, protocol.Value) error {
+				return errors.New("unexpected complete command")
+			})
+			if err != nil || !stats.TornTail || stats.ValidBytes != 0 {
+				t.Fatalf("load = %+v, %v", stats, err)
+			}
+			sentinel := errors.New("simulated failure")
+			want := torn
+			switch step {
+			case "rename":
+				original := renameFile
+				renameFile = func(string, string) error { return sentinel }
+				defer func() { renameFile = original }()
+			case "directory sync":
+				original := syncDir
+				syncDir = func(string) error { return sentinel }
+				defer func() { syncDir = original }()
+				want = "*1\r\n$4\r\nPING\r\n"
+			case "changed file":
+				want += "$1\r\nk\r\n"
+				if err := os.WriteFile(path, []byte(want), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := stats.RepairTail(path); err == nil || (step != "changed file" && !errors.Is(err, sentinel)) {
+				t.Fatalf("repair error = %v", err)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != want {
+				t.Fatalf("file = %q, %v, want %q", got, err, want)
+			}
+			if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
+				t.Fatalf("leftover files = %v, %v", files, err)
 			}
 		})
 	}

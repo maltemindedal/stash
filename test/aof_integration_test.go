@@ -598,6 +598,35 @@ func TestAOFRewriteKeepsTTLDeadlinesAcrossRestart(t *testing.T) {
 	})
 }
 
+func TestRepairingATornFirstCommandKeepsTheRDBSeedOut(t *testing.T) {
+	forEachNetworkingMode(t, defaultTestConfig(), func(t *testing.T, base config.Config) {
+		cfg := aofConfig(base, filepath.Join(t.TempDir(), "first.aof"))
+		cfg.RDBPath = writeTempRDBFile(t, buildTestRDB(
+			selectTestDB(0), testStringEntry([]byte("seed"), []byte("old")),
+		))
+		if err := os.WriteFile(cfg.AOFPath, []byte("*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$3\r\nva"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// No writes between starts. A zero-byte repair would make the
+		// second start import the stale snapshot.
+		for start := 1; start <= 2; start++ {
+			if live := liveKeysAfterStart(t, cfg, []string{"seed", "k"}); len(live) != 0 {
+				t.Fatalf("start %d restored unexpected keys %v", start, live)
+			}
+		}
+		addr, stop, errCh := startTestServer(t, cfg)
+		defer stop()
+		conn, parser := dialClient(t, addr)
+		assertCommandResponse(t, conn, parser, protocol.SimpleString{Value: "OK"}, "SET", "after", "new")
+		closeTestResource(t, conn)
+		stop()
+		waitForServerStop(t, errCh)
+		if live := liveKeysAfterStart(t, cfg, []string{"seed", "k", "after"}); len(live) != 1 || live[0] != "after" {
+			t.Fatalf("after appending to the repaired log, live keys = %v", live)
+		}
+	})
+}
+
 func TestServerDiscardsTornAOFTailBeforeAppending(t *testing.T) {
 	forEachNetworkingMode(t, defaultTestConfig(), func(t *testing.T, base config.Config) {
 		// A crash mid-append leaves a partial command at the end of the file. Startup
