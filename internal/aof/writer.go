@@ -28,9 +28,8 @@ const (
 	// everysec before it writes them to the file, so that between the
 	// once-a-second fsyncs commands reach the OS a few kilobytes at a time.
 	pendingFlushSize = 4096
-	// maxIdlePendingCap is the largest buffer the writer keeps for pending
-	// commands once they are written. One grown past it, by a large command or
-	// by commands held through a write failure, is released.
+	// maxIdlePendingCap limits each idle buffer the writer keeps for reuse
+	// after flushing or withdrawing commands, or finishing a rewrite.
 	maxIdlePendingCap = 1 << 20
 )
 
@@ -80,9 +79,9 @@ type Writer struct {
 	// file, so the next flush cuts the file back to written before it writes
 	// anything.
 	tornTail bool
-	// adoptSize makes the next reopen take the file's size as written: the file
-	// at path is a rewrite, not the one written counts.
-	adoptSize bool
+	// identity names the file that written counts, even when a rewrite
+	// has closed it and reopening the path has to wait for a later flush.
+	identity os.FileInfo
 	// syncFailed is set by a failed fsync, or by a failed close of the old file
 	// during a rewrite swap whose rename then fails, and cleared only when a
 	// rewrite replaces the file. After such a failure the kernel may have dropped
@@ -100,6 +99,7 @@ type Writer struct {
 	// running: another one starts when that one ends.
 	rewriteAgain bool
 	closed       bool
+	closeErr     error
 	closeOnce    sync.Once
 	closeCh      chan struct{}
 	wg           sync.WaitGroup
@@ -134,7 +134,7 @@ func OpenWriter(ctx context.Context, path string, policy Policy, logger *slog.Lo
 		return nil, fmt.Errorf("aof: create directory %q: %w", dir, err)
 	}
 
-	file, info, err := openAppendOnlyFile(path)
+	file, info, err := openAppendOnlyFile(path, os.O_CREATE)
 	if err != nil {
 		return nil, fmt.Errorf("aof: open %q: %w", path, err)
 	}
@@ -150,6 +150,12 @@ func OpenWriter(ctx context.Context, path string, policy Policy, logger *slog.Lo
 			return nil, fmt.Errorf("aof: resolve %q: %w", path, err)
 		}
 		path = target
+		// A file fsync alone does not persist its directory entry. Retry on
+		// every open, since an earlier attempt may have left the file behind.
+		if err := syncDir(path); err != nil {
+			_ = file.Close()
+			return nil, fmt.Errorf("aof: sync directory on opening %q: %w", path, err)
+		}
 	}
 	writer := &Writer{
 		path:       path,
@@ -157,6 +163,7 @@ func OpenWriter(ctx context.Context, path string, policy Policy, logger *slog.Lo
 		policy:     policy,
 		logger:     logger,
 		file:       file,
+		identity:   info,
 		written:    info.Size(),
 		synced:     info.Size(),
 		closeCh:    make(chan struct{}),
@@ -232,7 +239,9 @@ func (w *Writer) Append(payload []byte) (withhold bool, err error) {
 	return false, nil
 }
 
-// Close flushes, fsyncs, and closes the underlying AOF file.
+// Close flushes, fsyncs, and closes the underlying AOF file. All callers
+// see the same result, including a previous fsync failure that only a
+// rewrite could have cleared.
 func (w *Writer) Close() error {
 	if w == nil {
 		return nil
@@ -249,26 +258,22 @@ func (w *Writer) Close() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed {
-		return nil
+		return w.closeErr
 	}
 	w.closed = true
 
-	flushErr := w.syncLocked()
-	var closeErr error
+	if w.syncFailed {
+		w.closeErr = fmt.Errorf("aof: close %q: %w", w.path, errEarlierSyncFailed)
+	}
+	if err := w.syncLocked(); err != nil {
+		w.closeErr = errors.Join(w.closeErr, err)
+	}
 	if w.file != nil {
-		closeErr = w.file.Close()
+		if err := w.file.Close(); err != nil {
+			w.closeErr = errors.Join(w.closeErr, fmt.Errorf("aof: close %q: %w", w.path, err))
+		}
 	}
-	if flushErr != nil && closeErr != nil {
-		return errors.Join(flushErr, closeErr)
-	}
-	if flushErr != nil {
-		return flushErr
-	}
-	if closeErr != nil {
-		return fmt.Errorf("aof: close %q: %w", w.path, closeErr)
-	}
-
-	return nil
+	return w.closeErr
 }
 
 // BeginRewrite starts a background rewrite of the current AOF file. It
@@ -404,6 +409,9 @@ func (w *Writer) withdrawLocked(size int, rewriteLen int) {
 	if len(w.pending) > 0 {
 		w.pending = w.pending[:len(w.pending)-size]
 		w.ends = w.ends[:len(w.ends)-1]
+		if len(w.pending) == 0 {
+			w.resetPendingLocked()
+		}
 	} else {
 		w.written -= int64(size)
 		w.synced = min(w.synced, w.written)
@@ -529,13 +537,16 @@ func (w *Writer) flushLocked() error {
 		return fmt.Errorf("aof: write %q: %w", w.path, err)
 	}
 	w.written += int64(n)
+	w.resetPendingLocked()
+	return nil
+}
+
+func (w *Writer) resetPendingLocked() {
 	if cap(w.pending) > maxIdlePendingCap {
 		w.pending, w.ends = nil, nil
 	} else {
 		w.pending, w.ends = w.pending[:0], w.ends[:0]
 	}
-
-	return nil
 }
 
 // dropWrittenLocked counts as written the payloads at the front of pending that
@@ -657,7 +668,11 @@ func (w *Writer) clearRewriteState(active bool) {
 func (w *Writer) clearRewriteStateLocked(active bool) {
 	if active {
 		w.rewriteActive = false
-		w.rewriteBuffer.Reset()
+		if w.rewriteBuffer.Cap() > maxIdlePendingCap {
+			w.rewriteBuffer = bytes.Buffer{}
+		} else {
+			w.rewriteBuffer.Reset()
+		}
 	}
 	w.rewritePending = false
 }
@@ -681,11 +696,17 @@ func (w *Writer) finalizeRewrite(tempFile *os.File, tempPath string) (bool, erro
 		_ = tempFile.Close()
 		return false, fmt.Errorf("sync rewritten append-only file %q: %w", tempPath, err)
 	}
+	rewritten, err := tempFile.Stat()
+	if err != nil {
+		w.clearRewriteStateLocked(true)
+		_ = tempFile.Close()
+		return false, fmt.Errorf("stat rewritten append-only file %q: %w", tempPath, err)
+	}
 	if err := tempFile.Close(); err != nil {
 		w.clearRewriteStateLocked(true)
 		return false, fmt.Errorf("close rewritten append-only temp file %q: %w", tempPath, err)
 	}
-	if err := w.swapRewriteFileLocked(tempPath); err != nil {
+	if err := w.swapRewriteFileLocked(tempPath, rewritten); err != nil {
 		w.clearRewriteStateLocked(true)
 		return false, err
 	}
@@ -699,7 +720,7 @@ func (w *Writer) appendBufferedRewriteLocked(tempFile *os.File) error {
 	return err
 }
 
-func (w *Writer) swapRewriteFileLocked(tempPath string) error {
+func (w *Writer) swapRewriteFileLocked(tempPath string, rewritten os.FileInfo) error {
 	// The rewrite already holds every command still pending for the old file:
 	// those appended before its snapshot are in the snapshot, and those appended
 	// since are in the rewrite buffer, written to tempPath. So the old file is
@@ -724,7 +745,8 @@ func (w *Writer) swapRewriteFileLocked(tempPath string) error {
 		// commands to it would repeat them.
 		w.pending, w.ends = nil, nil
 		w.tornTail = false
-		w.adoptSize = true
+		w.identity = rewritten
+		w.written, w.synced = rewritten.Size(), rewritten.Size()
 		w.syncFailed = false
 		w.dirUnsynced = replaceErr != nil
 	} else if closeErr != nil {
@@ -755,23 +777,21 @@ func (w *Writer) swapRewriteFileLocked(tempPath string) error {
 	return nil
 }
 
-// reopenLocked opens the file at path to append to. After a rewrite replaced
-// the file, its size is where the next command goes. Otherwise it is the file
-// the writer had, and if its size is not written, the next flush cuts it back
-// to written, or fails if it is shorter.
+// reopenLocked must find the file the swap left in place. Never create an
+// empty log on retry or apply the old byte count to an unrelated file.
 func (w *Writer) reopenLocked() error {
-	file, info, err := openAppendOnlyFile(w.path)
+	file, info, err := openAppendOnlyFile(w.path, 0)
 	if err != nil {
 		w.writeFailed.Store(true)
 		return fmt.Errorf("aof: reopen %q: %w", w.path, err)
 	}
+	if !os.SameFile(w.identity, info) {
+		_ = file.Close()
+		w.writeFailed.Store(true)
+		return fmt.Errorf("aof: reopen %q: file identity changed", w.path)
+	}
 	w.file = file
-	size := info.Size()
-	if w.adoptSize {
-		// The rewrite was fsynced in full before it was renamed into place.
-		w.written, w.synced = size, size
-		w.adoptSize = false
-	} else if size != w.written {
+	if info.Size() != w.written {
 		w.tornTail = true
 	}
 
@@ -812,10 +832,9 @@ func cutAppendOnlyFile(path string, size int64) (err error) {
 	return file.Sync()
 }
 
-// openAppendOnlyFile opens path for appending, creating it if needed, and
-// returns the opened file's identity, type and size.
-func openAppendOnlyFile(path string) (*os.File, os.FileInfo, error) {
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+// Only startup passes os.O_CREATE. A rewrite must reopen an existing file.
+func openAppendOnlyFile(path string, flags int) (*os.File, os.FileInfo, error) {
+	file, err := os.OpenFile(path, flags|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return nil, nil, err
 	}

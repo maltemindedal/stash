@@ -80,6 +80,40 @@ func (f *faultyFile) Close() error {
 	return errCloseFails
 }
 
+func TestOpeningARegularLogSyncsTheTargetDirectoryBeforeServing(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "appendonly.aof")
+	original := syncDir
+	defer func() { syncDir = original }()
+	var synced string
+	syncDir = func(path string) error {
+		synced = path
+		return errSwapStep
+	}
+	for i := 1; i <= 2; i++ {
+		writer, err := OpenWriter(context.Background(), target, PolicyAlways, nil)
+		if writer != nil {
+			_ = writer.Close()
+			t.Fatalf("open %d returned a writer despite the directory failure", i)
+		}
+		if !errors.Is(err, errSwapStep) {
+			t.Fatalf("open %d = %v, want the directory failure", i, err)
+		}
+		want, err := filepath.EvalSymlinks(target)
+		if err != nil || synced != want {
+			t.Fatalf("synced %q, want %q (resolution error %v)", synced, want, err)
+		}
+		synced = ""
+	}
+	syncDir = original
+	writer, err := OpenWriter(context.Background(), target, PolicyAlways, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustAppend(t, writer, setCommand("key", "value"))
+	wantReplay(t, writer, target, "SET key value")
+}
+
 // openFaultyWriter opens a writer on a new append-only file and puts a
 // faultyFile, working for now, between the writer and that file.
 func openFaultyWriter(t *testing.T, policy Policy) (*Writer, *faultyFile, string) {
@@ -201,6 +235,11 @@ func wantReplay(t *testing.T, writer *Writer, path string, want ...string) {
 	if err := writer.Close(); err != nil {
 		t.Fatalf("Close() error = %v", err)
 	}
+	checkReplay(t, path, want...)
+}
+
+func checkReplay(t *testing.T, path string, want ...string) {
+	t.Helper()
 	got, stats := loadCommands(t, path)
 	if !reflect.DeepEqual(got, want) || stats.TornTail {
 		t.Fatalf("replayed %q (torn tail %v), want %q with no torn tail", got, stats.TornTail, want)
@@ -338,6 +377,37 @@ func TestWriterKeepsFailingWhileItCannotCutAPartlyWrittenCommand(t *testing.T) {
 			}
 			wantReplay(t, writer, path, keptUnder(policy, []string{"SET a 1", "SET b 2", "SET c 3", "SET d 4"}, "SET b 2", "SET c 3")...)
 		})
+	}
+}
+
+func TestCloseReportsUnresolvedSyncFailures(t *testing.T) {
+	for _, policy := range []Policy{PolicyAlways, PolicyEverysec, PolicyNo} {
+		t.Run(policy.String(), func(t *testing.T) {
+			writer, faulty, _ := openFaultyWriter(t, policy)
+			mustAppend(t, writer, setCommand("a", "1"))
+			setFaults(writer, func() { faulty.failSync = true })
+			if err := writer.Sync(); !errors.Is(err, errSyncFails) {
+				t.Fatalf("Sync() = %v, want the injected failure", err)
+			}
+			setFaults(writer, func() { faulty.failSync = false })
+			if err := writer.Sync(); err != nil {
+				t.Fatalf("retry Sync() = %v", err)
+			}
+			if err := writer.Close(); !errors.Is(err, errEarlierSyncFailed) {
+				t.Fatalf("Close() = %v after an earlier fsync failure", err)
+			}
+		})
+	}
+}
+
+func TestRepeatedClosePreservesBothFinalErrors(t *testing.T) {
+	writer, faulty, _ := openFaultyWriter(t, PolicyNo)
+	setFaults(writer, func() { faulty.failSync, faulty.failClose = true, true })
+	for i := 1; i <= 2; i++ {
+		err := writer.Close()
+		if !errors.Is(err, errSyncFails) || !errors.Is(err, errCloseFails) {
+			t.Fatalf("Close() call %d = %v, want both sync and close errors", i, err)
+		}
 	}
 }
 
@@ -628,6 +698,53 @@ func TestRewriteSwapChecksAnOldFileThatFailedToCloseBeforeAppending(t *testing.T
 	}
 }
 
+func TestReopeningAfterARewriteRequiresTheInstalledFile(t *testing.T) {
+	for _, policy := range allPolicies {
+		for _, missing := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/missing %t", policy, missing), func(t *testing.T) {
+				writer, _, path := openFaultyWriter(t, policy)
+				mustAppend(t, writer, setCommand("a", "0"))
+				held := path + ".held"
+				other := setCommand("x", "0")
+				restore := fakeSeam(writer, &renameFile, func(from, to string) error {
+					if err := os.Rename(from, to); err != nil {
+						return err
+					}
+					if err := os.Rename(to, held); err != nil {
+						return err
+					}
+					if missing {
+						return nil
+					}
+					return os.WriteFile(to, other, 0o600)
+				})
+				temp := rewriteFile(t, path, setCommand("a", "1"))
+				completed, err := writer.finalizeRewrite(temp, temp.Name())
+				restore()
+				if completed || err == nil || writer.LastWriteOK() {
+					t.Fatalf("finalizeRewrite() = (%t, %v), want a failed reopen", completed, err)
+				}
+				if err := appendAndWrite(writer, setCommand("b", "2")); err == nil {
+					t.Fatal("append succeeded without the installed file")
+				}
+				got, err := os.ReadFile(path)
+				if missing {
+					if !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("read missing log: %v, want no file", err)
+					}
+				} else if err != nil || string(got) != string(other) {
+					t.Fatalf("unrelated log = %q, %v", got, err)
+				}
+				if err := os.Rename(held, path); err != nil {
+					t.Fatal(err)
+				}
+				mustAppend(t, writer, setCommand("c", "3"))
+				wantReplay(t, writer, path, keptUnder(policy, []string{"SET a 1", "SET b 2", "SET c 3"}, "SET b 2")...)
+			})
+		}
+	}
+}
+
 // TestWriterRetriesTheReopenARewriteSwapCouldNotDo covers a swap that renamed
 // the rewrite into place and then could not open it. The writer kept the closed
 // old file, so every later command failed until a restart. Here the reopen
@@ -706,6 +823,39 @@ func TestEverysecWritesCommandsOnceTheyFillTheFlushSize(t *testing.T) {
 	}
 	if size, want := fileSize(t, path), int64((below+1)*len(command)); size != want {
 		t.Fatalf("file is %d bytes once %d bytes were collected, want all %d", size, want, want)
+	}
+}
+
+func TestWriterReleasesLargeBuffersAfterWithdrawalAndRewrite(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("write fails %t", failed), func(t *testing.T) {
+			writer, faulty, path := openFaultyWriter(t, PolicyAlways)
+			setFaults(writer, func() {
+				writer.rewriteActive = true
+				faulty.failing = failed
+			})
+			command := setCommand("big", strings.Repeat("x", maxIdlePendingCap+1))
+			var wantErr error
+			if failed {
+				wantErr = errDiskFull
+			}
+			if _, err := writer.Append(command); !errors.Is(err, wantErr) {
+				t.Fatalf("Append() = %v, want %v", err, wantErr)
+			}
+			setFaults(writer, func() { faulty.failing = false })
+			writer.clearRewriteState(true)
+			if cap(writer.pending) > maxIdlePendingCap || writer.rewriteBuffer.Cap() > maxIdlePendingCap {
+				t.Fatalf("idle capacities: pending %d, rewrite %d", cap(writer.pending), writer.rewriteBuffer.Cap())
+			}
+			mustAppend(t, writer, setCommand("next", "ok"))
+			want := len(setCommand("next", "ok"))
+			if !failed {
+				want += len(command)
+			}
+			if size := fileSize(t, path); size != int64(want) {
+				t.Fatalf("log size = %d, want %d", size, want)
+			}
+		})
 	}
 }
 
@@ -899,7 +1049,14 @@ func TestAppendUnderAlwaysLeavesACommandItCouldNotMakeDurableOutOfTheFile(t *tes
 					t.Fatalf("rewrite buffer = %q, want only the command that succeeded", rewriteBuffer)
 				}
 			}
-			wantReplay(t, writer, path, want...)
+			if tt.refusesAfter {
+				if err := writer.Close(); !errors.Is(err, errEarlierSyncFailed) {
+					t.Fatalf("Close() = %v, want the earlier sync failure", err)
+				}
+				checkReplay(t, path, want...)
+			} else {
+				wantReplay(t, writer, path, want...)
+			}
 		})
 	}
 }

@@ -13,6 +13,8 @@ The AOF can represent all supported data types. See the [expiry and version note
 
 Give the AOF a dedicated path. Startup rejects an AOF that shares a file with `--rdb` or `--dump`, including the default `dump.rdb`. Otherwise shutdown could replace the command log with a string-only snapshot. You can still load and save the same RDB file. Use a private directory and stable paths throughout the run. The startup check cannot prevent another process changing links later. On Unix, `link/../new/store` creates `new` under the parent of the directory the link points to. Stash uses that same directory for temporary files and syncs it after a rename.
 
+On Unix, opening a regular AOF also syncs its resolved parent directory, including on retry after a failed start. Startup fails if that directory cannot be opened and synced. Provision the directory tree in advance for crash recovery. This step covers the immediate parent only. Windows skips directory sync.
+
 ## Enable the append-only file
 
 ```bash
@@ -45,6 +47,8 @@ Background append only file rewriting started
 ```
 
 The rewrite runs in the background. It snapshots live durable state, writes the smallest equivalent command stream, and atomically swaps the new file into place. Writes continue during the rewrite. A list, set, hash, or sorted set with more than 1,024 values is written as several commands, so the rewritten file stays loadable however large the collection grows.
+
+After a rewrite, Stash reopens the file the swap left in place. If that path is missing or names a different file, the writer reports an error and retries on a later flush. It never creates a fresh log during that retry. Before restarting, restore the exact file the swap left in place. If it is lost, first move any unrelated file out of the way, then run `BGREWRITEAOF` from trusted live state and verify completion. Keep the directory private and stable. The identity check cannot detect edits to the same file or protect against changes after opening it.
 
 A replica rewrites its file on its own after every full resync, because the resync replaces the dataset the file describes. The rewrite takes its snapshot after the replica has enforced its local memory limit. See [A replica with an append-only file](replication.md#a-replica-with-an-append-only-file).
 
@@ -131,13 +135,15 @@ Remove that command from the file, or from a copy of it, and start again. Do not
 
 Under `everysec` and `no` a command is acknowledged before it reaches the disk, so a full or failing disk does not make the command fail. A command whose write fails is kept in memory and tried again, ahead of every later command, the next time Stash writes to the file: with the next command under `no`, and within a second under `everysec`. A write that gets only some of the waiting commands onto the disk keeps the ones it wrote in full, so the file catches up with memory as space frees up. If a failed write left part of a command at the end of the file, Stash first cuts the file back to the last complete command. While it cannot, it appends nothing after it, so the file still loads. While the disk stays full, the commands waiting to be written grow with write traffic, because writes are still accepted. They are lost if the process stops before a write succeeds: a graceful shutdown makes one last attempt, and a crash makes none.
 
+After the queue drains or a write is withdrawn, Stash releases an empty command buffer larger than 1 MiB. It applies the same rule to the rewrite buffer when a rewrite ends. This limits idle storage only. Pending commands and an active rewrite can still exceed that size.
+
 Under `always` Stash waits for the write and sync before reporting success. A command whose write or fsync fails gets `ERR persistence failure`, and Stash cuts back any part of it already in the file. The command stays applied in memory, but it is in neither the append-only file nor the replicas, so the two still agree. If the cut fails too, for example because no file handle is free, the command stays in the file until a later cut succeeds. Stash retries the cut before every later write under `always`, and a crash before then replays the command. The exception is a `BGREWRITEAOF` whose old file failed to close, whose rename failed and whose reopen of the old file failed: no file handle is left, so the cut waits until the file is reopened or `BGREWRITEAOF` replaces it. Because the command is in memory, two things can still copy it later: `BGREWRITEAOF` builds the file from memory, and a replica's full resync loads a snapshot of memory.
 
 After a persistence error or a lost reply, check the current state before retrying. Repeating an `INCR` or a list push can apply it twice. Even when `EXEC` isolates commands from other clients, it logs them individually. A crash can leave just the first few commands on disk.
 
 The same rules cover the writes Stash makes on its own. An eviction of the empty-string key is recorded just like any other eviction, including during startup. Under `always`, the `DEL` of a key that expired or was evicted to make room is sent to the replicas only once it is in the file; if it cannot be appended, the key is gone from memory, but the file and the replicas still hold it. Under `everysec` and `no` the `DEL` is sent whatever the disk does. When a client's write removed the key, by making room for itself or by the sweep it ran first, the `DEL` is appended with the write's own command, after it: under `always`, if either cannot be made durable, the client gets `ERR persistence failure` and neither reaches the replicas. On a replica with an append-only file, a command from the master that cannot be appended, under any policy, ends the link to the master; the replica reconnects and synchronises again from the start.
 
-A failed fsync cannot be retried the way a failed write is. The kernel may already have dropped the data it could not write, and a later fsync can succeed without it, so no later success shows that the file is whole. Once the disk is healthy again, run `BGREWRITEAOF`: the rewritten file is built from memory.
+A failed fsync cannot be retried the way a failed write is. The kernel may already have dropped the data it could not write, and a later fsync can succeed without it, so no later success shows that the file is whole. Once the disk is healthy again, run `BGREWRITEAOF` to rebuild from memory. If the file still has an unresolved sync failure at shutdown, Stash attempts the final flush and close and exits with an error even if those last operations succeed. The failure status is held in memory. A restart cannot certify the old log.
 
 `INFO persistence` reports `aof_last_write_status:err` in these cases; see also [Observability](observability.md):
 
