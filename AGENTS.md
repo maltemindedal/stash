@@ -28,7 +28,7 @@ for t in darwin/amd64 darwin/arm64 windows/amd64; do CGO_ENABLED=0 GOOS=${t%/*} 
 
 ## Conventions
 
-- Standard library only, in code and tests: lint (`depguard` in `.golangci.yml`) fails any import outside the standard library and this module. `go.mod` has no `require` block and there is no `go.sum`; lint does not check that, review does. Reach for `syscall` and the standard library instead, as the epoll/kqueue pollers do (PR #36 rejected `golang.org/x/sys`).
+- Standard library only, in code and tests: lint (`depguard` in `.golangci.yml`) fails any import outside the standard library and this module. `go.mod` has no `require` block and there is no `go.sum`; `TestTheModuleHasNoDependencyOrToolchainOverrides` checks both. Reach for `syscall` and the standard library instead, as the epoll/kqueue pollers do (PR #36 rejected `golang.org/x/sys`).
 - Write Go 1.21. Loop variables are shared across iterations even on new toolchains, so copy one before a closure or goroutine captures it, as `newSequencer` in `internal/command/sequencer.go` does. Raising the floor is its own change, decided by the owner, with no `toolchain` line.
 - Generic skills are installed globally: never vendor them into `.agents/skills/` or add a `skills-lock.json` (removed twice, last in f6e2ace). `.agents/skills/` holds only skills written for this repo, today `verify-stash`, and is the canonical copy that Codex and other agents read. Claude Code loads project skills only from `.claude/skills/`, so each skill also has a relative symlink there, `.claude/skills/<name>` -> `../../.agents/skills/<name>`. A new skill needs both; `test/agent_skills_test.go` fails without the link. The per-repo settings skills read are `## Agent skills` below and `docs/agents/`.
 - Unsupported input fails explicitly: an unrecognized modifier returns `ERR syntax error`. Wire errors use Redis's exact text through the `Err*` sentinels and `newRESPError` in `internal/command/executor.go`. Go errors start with their package (`"aof: ..."`, `"server: ..."`).
@@ -88,6 +88,8 @@ Skills live in `.agents/skills/<name>/`, with a symlink per skill in `.claude/sk
 ### Verification
 
 Run `.agents/skills/verify-stash/scripts/verify.sh all` and read its exit status and named skips. It runs the mandatory `scripts/gate.sh` with fresh normal and race tests, then drives private loopback servers over RESP to check strings, event-loop blocking behavior, AOF replay and recovery. A missing linter fails the gate. Evidence goes to `/tmp/stash-verify/<run>/`.
+
+The cross-package checks in `test/testdata/requirements.json` must pass in both fresh test runs. Keep each ID stable when renaming a test. Use `forEachNetworkingMode` for the integration entries. Coordinate changes to the sequencer, request origins, output limits, persistence format, CI or these checks with the maintainer. Explain the preserved invariant, a failing counterexample and any compatibility impact in the PR.
 
 ### Issue tracker
 
