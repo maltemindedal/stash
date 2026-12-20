@@ -201,6 +201,11 @@ func wantReplay(t *testing.T, writer *Writer, path string, want ...string) {
 	if err := writer.Close(); err != nil {
 		t.Fatalf("Close() error = %v", err)
 	}
+	checkReplay(t, path, want...)
+}
+
+func checkReplay(t *testing.T, path string, want ...string) {
+	t.Helper()
 	got, stats := loadCommands(t, path)
 	if !reflect.DeepEqual(got, want) || stats.TornTail {
 		t.Fatalf("replayed %q (torn tail %v), want %q with no torn tail", got, stats.TornTail, want)
@@ -338,6 +343,37 @@ func TestWriterKeepsFailingWhileItCannotCutAPartlyWrittenCommand(t *testing.T) {
 			}
 			wantReplay(t, writer, path, keptUnder(policy, []string{"SET a 1", "SET b 2", "SET c 3", "SET d 4"}, "SET b 2", "SET c 3")...)
 		})
+	}
+}
+
+func TestCloseReportsUnresolvedSyncFailures(t *testing.T) {
+	for _, policy := range []Policy{PolicyAlways, PolicyEverysec, PolicyNo} {
+		t.Run(policy.String(), func(t *testing.T) {
+			writer, faulty, _ := openFaultyWriter(t, policy)
+			mustAppend(t, writer, setCommand("a", "1"))
+			setFaults(writer, func() { faulty.failSync = true })
+			if err := writer.Sync(); !errors.Is(err, errSyncFails) {
+				t.Fatalf("Sync() = %v, want the injected failure", err)
+			}
+			setFaults(writer, func() { faulty.failSync = false })
+			if err := writer.Sync(); err != nil {
+				t.Fatalf("retry Sync() = %v", err)
+			}
+			if err := writer.Close(); !errors.Is(err, errEarlierSyncFailed) {
+				t.Fatalf("Close() = %v after an earlier fsync failure", err)
+			}
+		})
+	}
+}
+
+func TestRepeatedClosePreservesBothFinalErrors(t *testing.T) {
+	writer, faulty, _ := openFaultyWriter(t, PolicyNo)
+	setFaults(writer, func() { faulty.failSync, faulty.failClose = true, true })
+	for i := 1; i <= 2; i++ {
+		err := writer.Close()
+		if !errors.Is(err, errSyncFails) || !errors.Is(err, errCloseFails) {
+			t.Fatalf("Close() call %d = %v, want both sync and close errors", i, err)
+		}
 	}
 }
 
@@ -946,7 +982,14 @@ func TestAppendUnderAlwaysLeavesACommandItCouldNotMakeDurableOutOfTheFile(t *tes
 					t.Fatalf("rewrite buffer = %q, want only the command that succeeded", rewriteBuffer)
 				}
 			}
-			wantReplay(t, writer, path, want...)
+			if tt.refusesAfter {
+				if err := writer.Close(); !errors.Is(err, errEarlierSyncFailed) {
+					t.Fatalf("Close() = %v, want the earlier sync failure", err)
+				}
+				checkReplay(t, path, want...)
+			} else {
+				wantReplay(t, writer, path, want...)
+			}
 		})
 	}
 }

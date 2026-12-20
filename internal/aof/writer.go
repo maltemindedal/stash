@@ -100,6 +100,7 @@ type Writer struct {
 	// running: another one starts when that one ends.
 	rewriteAgain bool
 	closed       bool
+	closeErr     error
 	closeOnce    sync.Once
 	closeCh      chan struct{}
 	wg           sync.WaitGroup
@@ -233,7 +234,9 @@ func (w *Writer) Append(payload []byte) (withhold bool, err error) {
 	return false, nil
 }
 
-// Close flushes, fsyncs, and closes the underlying AOF file.
+// Close flushes, fsyncs, and closes the underlying AOF file. All callers
+// see the same result, including a previous fsync failure that only a
+// rewrite could have cleared.
 func (w *Writer) Close() error {
 	if w == nil {
 		return nil
@@ -250,26 +253,22 @@ func (w *Writer) Close() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed {
-		return nil
+		return w.closeErr
 	}
 	w.closed = true
 
-	flushErr := w.syncLocked()
-	var closeErr error
+	if w.syncFailed {
+		w.closeErr = fmt.Errorf("aof: close %q: %w", w.path, errEarlierSyncFailed)
+	}
+	if err := w.syncLocked(); err != nil {
+		w.closeErr = errors.Join(w.closeErr, err)
+	}
 	if w.file != nil {
-		closeErr = w.file.Close()
+		if err := w.file.Close(); err != nil {
+			w.closeErr = errors.Join(w.closeErr, fmt.Errorf("aof: close %q: %w", w.path, err))
+		}
 	}
-	if flushErr != nil && closeErr != nil {
-		return errors.Join(flushErr, closeErr)
-	}
-	if flushErr != nil {
-		return flushErr
-	}
-	if closeErr != nil {
-		return fmt.Errorf("aof: close %q: %w", w.path, closeErr)
-	}
-
-	return nil
+	return w.closeErr
 }
 
 // BeginRewrite starts a background rewrite of the current AOF file. It
