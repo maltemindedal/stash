@@ -26,6 +26,26 @@ class VerifyTests(unittest.TestCase):
             self.assertIn("RESULT: FAIL (gate)", gate.stdout)
             self.assertIn("'golangci-lint' was not found", (root / "gate.stderr").read_text())
 
+    def test_required_cases_run_in_each_available_mode(self):
+        package = "github.com/maltemindedal/stash/test"
+        row = dict(id="REC-01", rule="replay", package="test", test="TestReplay")
+        with tempfile.TemporaryDirectory() as directory:
+            rules = Path(directory) / "requirements.json"
+            rules.write_text(json.dumps([row]))
+            log = Path(directory) / "test.json"
+            names = ["TestReplay", "TestReplay/goroutine_per_connection"]
+            if sys.platform in ("linux", "darwin"):
+                names.append("TestReplay/event_loop")
+            passes = [dict(Package=package, Action="pass", Test=name) for name in names]
+            skip = dict(Package=package, Action="skip", Test=names[1] + "/restart")
+            for events, status in [(passes, 0), (passes[:-1], 1), (passes + [skip], 1)]:
+                with self.subTest(events=events):
+                    log.write_text("".join(json.dumps(event) + "\n" for event in events))
+                    result = subprocess.run([sys.executable, HERE / "results.py", log, rules],
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+                    self.assertIn("REC-01", result.stdout)
+
     def test_only_fresh_results_pass_and_skips_are_named(self):
         passed = dict(Action="pass", Test="TestRead")
         cases = [

@@ -94,6 +94,7 @@ type executionEffects struct {
 	// frame reuses that exact value instead of re-deriving it from a later
 	// clock. Zero means no expiry (keep the verbatim frame).
 	setExpiryMillis int64
+	increment       storage.IncrementResult
 	// streamID is the ID the XADD handler stored the entry under, so the logged
 	// frame can carry it in place of an auto-ID request ("*"). Empty when the
 	// command did not add a stream entry.
@@ -395,14 +396,27 @@ func rewriteSetFrame(request *Request) (protocol.Array, bool) {
 		return protocol.Array{}, false
 	}
 
-	elements := []protocol.Value{
-		protocol.TextBulkString{Value: request.Name},
-		protocol.BulkString{Data: request.Args[0]},
-		protocol.BulkString{Data: request.Args[1]},
-		protocol.TextBulkString{Value: "PXAT"},
-		protocol.BulkString{Data: []byte(strconv.FormatInt(effects.setExpiryMillis, 10))},
+	return expiringSet(request.Args[0], request.Args[1], effects.setExpiryMillis), true
+}
+
+// Replaying a bare INCR after the inherited deadline would create a new,
+// persistent counter at 1. Capture the live result for both destinations.
+func rewriteIncrFrame(request *Request) (protocol.Array, bool) {
+	result := request.effects.increment
+	if result.ExpiresAt <= 0 {
+		return protocol.Array{}, false
 	}
-	return protocol.Array{Elements: elements}, true
+	return expiringSet(request.Args[0], strconv.AppendInt(nil, result.Value, 10), result.ExpiresAt), true
+}
+
+func expiringSet(key, value []byte, deadline int64) protocol.Array {
+	return protocol.Array{Elements: []protocol.Value{
+		protocol.TextBulkString{Value: "SET"},
+		protocol.BulkString{Data: key},
+		protocol.BulkString{Data: value},
+		protocol.TextBulkString{Value: "PXAT"},
+		protocol.BulkString{Data: strconv.AppendInt(nil, deadline, 10)},
+	}}
 }
 
 // rewriteXAddFrame replaces the ID argument of an XADD that asked for an
@@ -552,11 +566,12 @@ func (e *Executor) commandSpecs() map[string]commandSpec {
 			shrinks:    true,
 		},
 		"INCR": {
-			handler:    e.handleIncr,
-			validate:   exactArgsValidator("INCR", 1),
-			propagates: true,
-			durable:    true,
-			keys:       keysFirstArg,
+			handler:      e.handleIncr,
+			rewriteFrame: rewriteIncrFrame,
+			validate:     exactArgsValidator("INCR", 1),
+			propagates:   true,
+			durable:      true,
+			keys:         keysFirstArg,
 		},
 		"LPUSH": {
 			handler:    e.handleLPush,

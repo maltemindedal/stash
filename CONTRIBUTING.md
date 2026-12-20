@@ -9,14 +9,28 @@ Install **Go 1.21 or newer**. The minimum is the `go` directive in [`go.mod`](go
 ```bash
 git clone https://github.com/maltemindedal/stash.git
 cd stash
-go build ./cmd/stash
+go build -o /dev/null ./cmd/stash
 ```
 
 For linting locally you also need [`golangci-lint`](https://golangci-lint.run/) **v2.13.2**, the version CI runs.
 
 ## Verification commands
 
-Run [`scripts/gate.sh`](scripts/gate.sh) before opening a pull request. It runs the checks CI runs, from the repository root, on the Go version in `go.mod` (the first run downloads Go 1.21.13 through `GOTOOLCHAIN`). It stops at the first failure, names the failed step and exits non-zero; it exits 0 only when every step passed, and it prints the total duration.
+Run the full check from the repository root before a PR. It requires Python 3 as well as Go and the pinned linter.
+
+```bash
+.agents/skills/verify-stash/scripts/verify.sh all
+```
+
+This runs [the gate](scripts/gate.sh) on Go 1.21.13 with fresh regular and race tests, then checks real loopback servers for RESP replies, event-loop behavior, persistence and recovery. Read the exit status and report named skips. Each [required check](test/testdata/requirements.json) must pass in both test runs. An integration check must cover each available networking mode. A skipped subtest of a required check fails verification. Keep IDs stable when renaming tests. Run `python3 -B .agents/skills/verify-stash/scripts/test_verify.py` when changing the helper.
+
+On macOS arm64, if the Go 1.21 binary fails to load with a missing LC_UUID or an invalid signature, try the native linker with debug information omitted for this run. This requires the Apple command line tools.
+
+```bash
+GOFLAGS="'-ldflags=-w -linkmode=external'" .agents/skills/verify-stash/scripts/verify.sh all
+```
+
+The gate downloads the floor toolchain through `GOTOOLCHAIN` when needed. It stops at the first failure and names the failed step.
 
 The script also fails when:
 
@@ -37,7 +51,7 @@ go test -race -shuffle=on ./...
 for t in darwin/amd64 darwin/arm64 windows/amd64; do CGO_ENABLED=0 GOOS=${t%/*} GOARCH=${t#*/} go vet ./...; done
 ```
 
-The CI `race` job runs the tests under the race detector in random order (`-shuffle=on`) to catch tests that depend on each other. A failing run prints the shuffle seed; repeat it with `go test -race -shuffle=<seed> ./...`.
+Both the floor gate and the stable Go `race` job run tests under the race detector in random order (`-shuffle=on`) to catch tests that depend on each other. A failing run prints the shuffle seed; repeat it with `go test -race -shuffle=<seed> ./...`.
 
 ### Focused tests in Docker
 
@@ -83,7 +97,7 @@ Without `-fuzzminimizetime 0s` the fuzzer spends most of the minute minimizing t
 
 ## Lint configuration
 
-[`.golangci.yml`](.golangci.yml) enables `depguard`, `errcheck`, `govet`, `ineffassign`, `staticcheck`, `unused`, `errorlint`, `makezero`, `nilnesserr`, `predeclared`, and `wastedassign` with a 2-minute timeout. `govet` runs every analyzer except `fieldalignment` and `shadow`, and `staticcheck` runs all of its checks. `depguard` keeps Stash on the standard library alone: an import outside the standard library and this module fails lint, in code and in tests. It does not look at `go.mod`, so a `require` block there is still caught in review.
+[`.golangci.yml`](.golangci.yml) enables `depguard`, `errcheck`, `govet`, `ineffassign`, `staticcheck`, `unused`, `errorlint`, `makezero`, `nilnesserr`, `predeclared`, and `wastedassign` with a 2-minute timeout. `govet` runs every analyzer except `fieldalignment` and `shadow`, and `staticcheck` runs all of its checks. `depguard` keeps Stash on the standard library alone: an import outside the standard library and this module fails lint, in code and in tests. The repository tests also reject extra module directives, a `go.sum` file and imports that reverse core package dependencies.
 
 ## Test layout
 
@@ -108,7 +122,7 @@ The integration suite covers AOF replay, RDB loading, replication, event-loop mo
 
 Issues are tracked in [GitHub Issues](https://github.com/maltemindedal/stash/issues). Triage uses the five canonical labels described in [`docs/agents/triage-labels.md`](docs/agents/triage-labels.md): `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, and `wontfix`.
 
-Pull requests run the `validate` job (on the minimum Go version) and the `test-latest` job (on the two latest Go releases, plus a `go vet` for macOS on both architectures and for Windows) on every push. The `race` job runs the tests under the race detector on both.
+Pull requests and pushes to main run the full verification helper on Linux with the minimum Go version. The `test-latest` job builds, vets and tests the two latest stable Go releases and cross-vets macOS and Windows. Stable Go also runs a shuffled Linux race pass and native macOS tests covering kqueue.
 
 ## Dependency and vulnerability checks
 

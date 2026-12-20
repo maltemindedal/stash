@@ -225,28 +225,35 @@ func (s *Store) DeleteMany(changes Changes, keys []string) []string {
 	return deleteKeys(s, changes, keys)
 }
 
+// IncrementResult captures both parts of the new counter under the same lock.
+type IncrementResult struct {
+	Value     int64
+	ExpiresAt int64
+}
+
 // Increment atomically increments the string value stored at key by one. When
 // maxmemory is configured it first evicts keys to make room.
-func (s *Store) Increment(changes Changes, key string) (int64, error) {
-	return mutateString(s, changes, key, func(w stringWrite) (int64, error) {
-		parsed := int64(0)
+func (s *Store) Increment(changes Changes, key string) (IncrementResult, error) {
+	return mutateString(s, changes, key, func(w stringWrite) (IncrementResult, error) {
+		var result IncrementResult
 		if current, ok := w.Current(); ok {
 			n, err := strconv.ParseInt(string(current), 10, 64)
 			if err != nil || n == math.MaxInt64 {
-				return 0, ErrValueNotInteger
+				return IncrementResult{}, ErrValueNotInteger
 			}
-			parsed = n
+			result.Value = n
+			result.ExpiresAt = w.cur.ExpiresAt
 		}
-		parsed++
+		result.Value++
 
 		var digits [20]byte // the longest int64, with its sign
-		next := strconv.AppendInt(digits[:0], parsed, 10)
+		next := strconv.AppendInt(digits[:0], result.Value, 10)
 		payload, err := w.Payload(len(next))
 		if err != nil {
-			return 0, err
+			return IncrementResult{}, err
 		}
 		copy(payload, next)
-		return parsed, nil
+		return result, nil
 	})
 }
 
@@ -915,7 +922,16 @@ func normalizeListIndex(length int, index int64) int {
 }
 
 func isExpired(value *ValueObject, now int64) bool {
-	return value != nil && value.ExpiresAt > 0 && now > value.ExpiresAt
+	return value != nil && deadlinePassed(value.ExpiresAt, now)
+}
+
+func deadlinePassed(deadline, now int64) bool {
+	return deadline > 0 && now > deadline
+}
+
+// WatchExpired checks the recorded deadline even after passive removal.
+func (s *Store) WatchExpired(deadline int64) bool {
+	return deadline != 0 && deadlinePassed(deadline, s.now())
 }
 
 // deadlineAfter returns the Unix-millis deadline value units of millisPerUnit

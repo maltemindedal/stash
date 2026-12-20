@@ -9,7 +9,9 @@ Stash offers two persistence mechanisms with different coverage. Choose based on
 | Read | At startup | At startup, DB `0` only |
 | Flags | `--aof`, `--appendfsync` | `--dump`, `--rdb` |
 
-The AOF preserves all supported data types. RDB provides a fast string-only snapshot for startup and the replication handshake. It omits lists, hashes, sets, sorted sets, and streams, and logs the number of skipped keys.
+The AOF can represent all supported data types. See the [expiry limitations](#what-ttls-do-across-a-restart) before using it with bitmaps or HyperLogLog. RDB provides a fast string-only snapshot for startup and the replication handshake. It omits lists, hashes, sets, sorted sets, and streams, and logs the number of skipped keys.
+
+Give the AOF a dedicated path. Startup rejects an AOF that shares a file with `--rdb` or `--dump`, including the default `dump.rdb`. Otherwise shutdown could replace the command log with a string-only snapshot. You can still load and save the same RDB file. Use a private directory and stable paths throughout the run. The startup check cannot prevent another process changing links later.
 
 ## Enable the append-only file
 
@@ -17,7 +19,7 @@ The AOF preserves all supported data types. RDB provides a fast string-only snap
 go run ./cmd/stash --port 6379 --aof appendonly.aof --appendfsync everysec
 ```
 
-Every successful mutating command is appended as a RESP frame. A `BLPOP` that pops an element is appended as `LPOP`, so a push that serves several blocked clients is followed by one `LPOP` for each. On the next startup, Stash replays the file before opening the listener, so no client can observe a partially restored keyspace. If the file ends in a command that was only partly written, as after a crash in the middle of an append, Stash logs a warning, cuts the file back to the last complete command, and carries on, so commands appended afterwards are never mistaken for the rest of the torn one. Invalid data anywhere before the end of the file is different: see [Repairing a corrupt append-only file](#repairing-a-corrupt-append-only-file).
+Stash records durable operations as RESP commands. A `BLPOP` that pops an element is appended as `LPOP`, so a push that serves several blocked clients is followed by one `LPOP` for each. On the next startup, Stash replays the file before opening the listener, so no client can observe a partially restored keyspace. If the file ends in a command that was only partly written, as after a crash in the middle of an append, Stash logs a warning, cuts the file back to the last complete command, and carries on, so commands appended afterwards are never mistaken for the rest of the torn one. Invalid data anywhere before the end of the file is different: see [Repairing a corrupt append-only file](#repairing-a-corrupt-append-only-file).
 
 With `--maxmemory` set, startup then evicts keys until the keyspace fits the limit (see [Memory limits and eviction](memory-and-eviction.md#memory-pressure-eviction)), including keys an RDB snapshot has just written into the file. Before it accepts a connection, Stash appends a `DEL` of the evicted keys to the file, naming at most 1,024 keys in each, and fsyncs it under every `--appendfsync` policy, so a later start, with or without the limit, does not bring them back. If the append fails, Stash refuses to start with an error naming the file, rather than serve a keyspace the file does not match:
 
@@ -30,7 +32,7 @@ server: append a DEL of the 42 keys expired or evicted at startup to aof "append
 | `--appendfsync` | Behavior | Trade-off |
 | --- | --- | --- |
 | `always` | Fsync after every write | Strongest durability, slowest |
-| `everysec` | Fsync once per second (default) | Loses at most ~1s of writes |
+| `everysec` | Fsync once per second (default) | Targets a one-second interval. Delays and I/O failures can extend the loss window. |
 | `no` | Leave flushing to the OS | Fastest, weakest guarantee |
 
 ## Compact the file
@@ -56,11 +58,15 @@ level=INFO msg="AOF detected, skipping RDB startup load" aof_path=appendonly.aof
 
 This avoids replaying a stale snapshot over a newer command log.
 
-When the AOF file is missing or empty, Stash loads the RDB snapshot instead. If the snapshot loads any keys, Stash writes them into the AOF before it accepts clients, so they survive later restarts even though every later start skips the RDB snapshot. Each string key with a TTL is written as `SET key value PXAT <deadline>`, keeping the deadline the snapshot gave it. The server logs the step:
+A completed rewrite of an empty keyspace writes a single `PING` command. It changes no keys on replay and keeps the file non-empty so a restart cannot restore a stale RDB seed. This also applies when all keys expired before the rewrite.
+
+When the AOF file is missing or zero bytes long, Stash loads the RDB snapshot instead. If the snapshot loads any keys, Stash writes them into the AOF before it accepts clients, so they survive later restarts even though every later start skips the RDB snapshot. Each string key with a TTL is written as `SET key value PXAT <deadline>`, keeping the deadline the snapshot gave it. The server logs the step:
 
 ```
 level=INFO msg="seeded append-only file from RDB snapshot" path=appendonly.aof written_keys=1204 duration=3.1ms
 ```
+
+After a successful import, remove `--rdb` from the startup flags if you do not want that fallback. Older releases could rewrite an empty keyspace to zero bytes. Such a file is indistinguishable from an unused AOF or a truncated log. Verify the intended state against a backup before restarting with a seed.
 
 The keys are written the way `BGREWRITEAOF` writes its file: to a temporary file `appendonly.aof.seed-*` beside the AOF, which is fsynced and then renamed over the AOF, after which the directory is fsynced. A crash at any point leaves the AOF either as it was, so the next start loads the RDB snapshot again, or complete. A crash before the rename can leave the temporary file behind, which is safe to delete.
 
@@ -90,7 +96,7 @@ go run ./cmd/stash --rdb /var/lib/stash/dump.rdb
 go run ./cmd/stash --dump ""
 ```
 
-Stash writes a snapshot only during a **graceful** shutdown triggered by `SIGINT` or `SIGTERM`. A second signal during shutdown ends the process at once, so it writes no snapshot either. A `SIGKILL` or crash produces no snapshot. Use `--aof` when writes since the last startup must survive either event.
+Stash writes a snapshot only during a **graceful** shutdown triggered by `SIGINT` or `SIGTERM`. A second signal during shutdown ends the process at once, so it writes no snapshot either. A `SIGKILL` or crash produces no snapshot. Use `--aof` to recover commands from the log after a crash. The sync policy and disk health determine which commands reach stable storage.
 
 Loading is stricter than writing. A snapshot write skips the keys it cannot encode and logs how many, because it can still enumerate them. A load cannot skip a value it cannot parse, so startup fails, rather than loading part of the file, when the file selects a database other than `0`, holds a non-string value, or uses an unsupported opcode.
 
@@ -123,7 +129,9 @@ Remove that command from the file, or from a copy of it, and start again. Do not
 
 Under `everysec` and `no` a command is acknowledged before it reaches the disk, so a full or failing disk does not make the command fail. A command whose write fails is kept in memory and tried again, ahead of every later command, the next time Stash writes to the file: with the next command under `no`, and within a second under `everysec`. A write that gets only some of the waiting commands onto the disk keeps the ones it wrote in full, so the file catches up with memory as space frees up. If a failed write left part of a command at the end of the file, Stash first cuts the file back to the last complete command. While it cannot, it appends nothing after it, so the file still loads. While the disk stays full, the commands waiting to be written grow with write traffic, because writes are still accepted. They are lost if the process stops before a write succeeds: a graceful shutdown makes one last attempt, and a crash makes none.
 
-Under `always` nothing waits. A command whose write or fsync fails gets `ERR persistence failure`, and Stash cuts back any part of it already in the file. The command stays applied in memory, but it is in neither the append-only file nor the replicas, so the two still agree. If the cut fails too, for example because no file handle is free, the command stays in the file until a later cut succeeds. Stash retries the cut before every later write under `always`, and a crash before then replays the command. The exception is a `BGREWRITEAOF` whose old file failed to close, whose rename failed and whose reopen of the old file failed: no file handle is left, so the cut waits until the file is reopened or `BGREWRITEAOF` replaces it. Because the command is in memory, two things can still copy it later: `BGREWRITEAOF` builds the file from memory, and a replica's full resync loads a snapshot of memory.
+Under `always` Stash waits for the write and sync before reporting success. A command whose write or fsync fails gets `ERR persistence failure`, and Stash cuts back any part of it already in the file. The command stays applied in memory, but it is in neither the append-only file nor the replicas, so the two still agree. If the cut fails too, for example because no file handle is free, the command stays in the file until a later cut succeeds. Stash retries the cut before every later write under `always`, and a crash before then replays the command. The exception is a `BGREWRITEAOF` whose old file failed to close, whose rename failed and whose reopen of the old file failed: no file handle is left, so the cut waits until the file is reopened or `BGREWRITEAOF` replaces it. Because the command is in memory, two things can still copy it later: `BGREWRITEAOF` builds the file from memory, and a replica's full resync loads a snapshot of memory.
+
+After a persistence error or a lost reply, check the current state before retrying. Repeating an `INCR` or a list push can apply it twice. Even when `EXEC` isolates commands from other clients, it logs them individually. A crash can leave just the first few commands on disk.
 
 The same rules cover the writes Stash makes on its own. Under `always`, the `DEL` of a key that expired or was evicted to make room is sent to the replicas only once it is in the file; if it cannot be appended, the key is gone from memory, but the file and the replicas still hold it. Under `everysec` and `no` the `DEL` is sent whatever the disk does. When a client's write removed the key, by making room for itself or by the sweep it ran first, the `DEL` is appended with the write's own command, after it: under `always`, if either cannot be made durable, the client gets `ERR persistence failure` and neither reaches the replicas. On a replica with an append-only file, a command from the master that cannot be appended, under any policy, ends the link to the master; the replica reconnects and synchronises again from the start.
 
@@ -143,6 +151,10 @@ Under `always`, the two conditions that only `BGREWRITEAOF` clears make every wr
 ## What TTLs do across a restart
 
 Relative expirations (`SET key value EX 60`) are rewritten to an absolute `PXAT` frame before being written to the AOF. Replay therefore anchors the TTL to the original clock rather than restarting the countdown, and keys that expired while the server was down are dropped instead of being resurrected with a fresh lease. This also holds after `BGREWRITEAOF`, which writes each string key with a TTL as `SET key value PXAT <deadline>`, and for the keys an RDB snapshot loads into a missing or empty AOF, which are written the same way (see [Understand the AOF/RDB precedence](#understand-the-aofrdb-precedence)).
+
+An `INCR` that inherits a TTL records the resulting number and that same deadline as `SET key number PXAT deadline`. An increment after expiry starts a persistent counter at 1. Older files that contain only a bare `INCR` after an expiring `SET` cannot distinguish these two histories. Replaying them after the deadline can bring back an expired counter. If the running state is still correct, back up the original and complete a `BGREWRITEAOF` before restarting. Verify the replacement on a copy. An upgrade cannot recover missing history.
+
+**Known limitation.** `SETBIT` and `PFADD` still record their arguments without an inherited deadline. For example, set a string with a short TTL, change a bit before expiry, stop the server while the key is live and restart after expiry. Replay drops the expired string, then creates a persistent bitmap from the bit change. A HyperLogLog stored with a TTL can reappear the same way. This also affects delayed replication. Avoid these operations on expiring values where recovery matters.
 
 ## Related
 

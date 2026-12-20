@@ -17,6 +17,42 @@ import (
 	"time"
 )
 
+func TestWatchKeepsTheEarliestLiveDeadlineAfterPassiveExpiry(t *testing.T) {
+	store, clock := newStoreWithManualClock()
+	now := clock.now()
+	for key, deadline := range map[string]int64{"past": now - 1, "": now, "later": now + 1, "persistent": 0} {
+		if err := store.Set(nil, key, []byte("v"), deadline); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keys := []string{"past", "missing", "later", "", "persistent"}
+	first := store.WatchDeadline(keys)
+	if first != now || store.WatchExpired(first) {
+		t.Fatalf("watch deadline = %d, want live at %d", first, now)
+	}
+	clock.advance(time.Millisecond)
+	if _, live, err := store.Get(""); live || err != nil {
+		t.Fatalf("GET after expiry: live = %v, error = %v", live, err)
+	}
+	if !store.WatchExpired(first) || store.WatchDeadline(keys) != now+1 {
+		t.Fatal("the old watch should abort and the new one should see only the later deadline")
+	}
+}
+
+func TestIncrementReportsTheDeadlineOnlyWhileTheKeyIsLive(t *testing.T) {
+	store, clock := newStoreWithManualClock()
+	deadline := clock.now()
+	if err := store.Set(nil, "n", []byte("9"), deadline); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []IncrementResult{{Value: 10, ExpiresAt: deadline}, {Value: 1}, {Value: 2}} {
+		if got, err := store.Increment(nil, "n"); err != nil || got != want {
+			t.Fatalf("Increment = %+v, %v, want %+v", got, err, want)
+		}
+		clock.advance(time.Millisecond)
+	}
+}
+
 func TestStoreValueBehavior(t *testing.T) {
 	tests := []struct {
 		name string
@@ -109,16 +145,16 @@ func TestStoreValueBehavior(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Increment() first error = %v", err)
 				}
-				if first != 1 {
-					t.Fatalf("Increment() first = %d, want 1", first)
+				if first.Value != 1 {
+					t.Fatalf("Increment() first = %d, want 1", first.Value)
 				}
 
 				second, err := store.Increment(nil, "counter")
 				if err != nil {
 					t.Fatalf("Increment() second error = %v", err)
 				}
-				if second != 2 {
-					t.Fatalf("Increment() second = %d, want 2", second)
+				if second.Value != 2 {
+					t.Fatalf("Increment() second = %d, want 2", second.Value)
 				}
 			},
 		},

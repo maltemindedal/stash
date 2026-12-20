@@ -17,7 +17,7 @@ jobs:
   validate:
     name: Validate
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
 
     steps:
       - name: Check out repository
@@ -31,29 +31,30 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Verify formatting
-        shell: bash
-        run: |
-          unformatted="$(gofmt -s -l .)"
-          if [ -n "$unformatted" ]; then
-            echo "The following files need gofmt -s:"
-            echo "$unformatted"
-            exit 1
-          fi
-
-      - name: Build
-        run: go build ./cmd/stash
-
-      - name: Vet
-        run: go vet ./...
-
-      - name: Test
-        run: go test ./...
-
-      - name: Lint
+      - name: Install the pinned linter
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.13.2
+          install-only: true
+
+      - name: Check the verification helper
+        run: python3 -B .agents/skills/verify-stash/scripts/test_verify.py
+
+      - name: Verify on the floor toolchain
+        env:
+          STASH_VERIFY_ARTIFACTS: ${{ runner.temp }}/stash-verify
+        run: .agents/skills/verify-stash/scripts/verify.sh all
+
+      - name: Show failed gate output
+        if: failure()
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/stash-verify" || exit 0
+          for log in gate.stdout gate.stderr gate.*/*.json; do
+            if [[ -f "$log" ]]; then
+              tail -n 100 "$log"
+            fi
+          done
 
   test-latest:
     name: Test (Go ${{ matrix.go }})
@@ -112,8 +113,29 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          go-version: stable
+          check-latest: true
           cache: true
 
       - name: Run race tests
-        run: go test -race -shuffle=on ./...
+        run: go test -count=1 -race -shuffle=on ./...
+
+  macos:
+    name: Native macOS tests
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          check-latest: true
+          cache: true
+
+      - name: Exercise kqueue and the default networking mode
+        run: go test -count=1 ./...

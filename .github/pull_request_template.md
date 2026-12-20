@@ -10,9 +10,9 @@ Closes #
 
 These are the checks CI runs, from [CONTRIBUTING.md](https://github.com/maltemindedal/stash/blob/main/CONTRIBUTING.md#verification-commands). I ran them before opening this PR:
 
-- [ ] `scripts/gate.sh` exits 0 (runs every check below, then the race tests and the macOS and Windows vet)
+- [ ] `.agents/skills/verify-stash/scripts/verify.sh all` exits 0, including the gate, required cases and loopback probes. List skips and any unverified platforms below.
 - [ ] `gofmt -s -l .` prints nothing
-- [ ] `go build ./cmd/stash`
+- [ ] `go build -o /dev/null ./cmd/stash`
 - [ ] `go vet ./...`
 - [ ] `go test ./...`
 - [ ] `golangci-lint run`

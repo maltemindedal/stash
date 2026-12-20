@@ -200,7 +200,10 @@ func growingWrites() []growingWrite {
 		}
 	}
 	incr := func(s *Store, key string) (string, []string, error) {
-		return reply(func(c Changes) (int64, error) { return s.Increment(c, key) })
+		return reply(func(c Changes) (int64, error) {
+			result, err := s.Increment(c, key)
+			return result.Value, err
+		})
 	}
 	setbit := func(offset, bit int64) func(*Store, string) (string, []string, error) {
 		return func(s *Store, key string) (string, []string, error) {

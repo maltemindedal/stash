@@ -38,6 +38,7 @@ The "why" behind the design. For contributors and anyone reading the source.
 | Document | What it covers |
 | --- | --- |
 | [Architecture overview](architecture/overview.md) | Package responsibilities, request flow, and the rationale behind sharding, the opt-in event loop, and the persistence/replication split. |
+| [Recovery contracts](architecture/recovery-contracts.md) | Decisions, required tests, a worked example and a restore rehearsal. |
 
 ## Contributing
 

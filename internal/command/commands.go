@@ -36,6 +36,7 @@ func (e *Executor) handleWatch(ctx context.Context, request *Request) (protocol.
 		keys = append(keys, string(arg))
 	}
 	state.WatchKeys(keys...)
+	state.WatchUntil(e.store.WatchDeadline(keys))
 
 	return protocol.SimpleString{Value: "OK"}, nil
 }
@@ -133,7 +134,7 @@ func (e *Executor) handleExec(ctx context.Context, request *Request) (server.Exe
 		state.UnwatchAll()
 		return server.ExecuteResult{}, ErrExecAbortError()
 	}
-	if state.TransactionFailed() {
+	if state.TransactionFailed() || e.store.WatchExpired(state.WatchDeadline()) {
 		state.ResetTransaction()
 		state.UnwatchAll()
 		return server.SingleResponse(protocol.Array{Null: true}), nil
@@ -603,12 +604,13 @@ func (e *Executor) handleIncr(ctx context.Context, request *Request) (protocol.V
 	}
 
 	key := string(request.Args[0])
-	value, err := e.store.Increment(&request.effects, key)
+	result, err := e.store.Increment(&request.effects, key)
 	if err != nil {
 		return nil, storageCommandError(err)
 	}
 
-	return protocol.Integer{Value: value}, nil
+	request.effects.increment = result
+	return protocol.Integer{Value: result.Value}, nil
 }
 
 func (e *Executor) handleZAdd(ctx context.Context, request *Request) (protocol.Value, error) {

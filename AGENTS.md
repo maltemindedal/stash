@@ -4,7 +4,7 @@ Stash is a Redis-compatible TCP key/value server built from the Go standard libr
 
 ## Commands
 
-Run `scripts/gate.sh` before every PR. It runs the commands below on the floor toolchain, stops at the first failure and names the step, and fails on a stray `stash`, `dump.rdb` or `*.aof`. A pass is exit status 0: read `$?` or redirect the output to a file, because a pipe into `tail` or `grep` reports the pipe's last command (two PR #36 commits went in on a failed gate that way). It needs `golangci-lint` at the version `ci.yml` pins, on `PATH` or in `GOLANGCI_LINT`, and prints the install command for any other.
+Run `.agents/skills/verify-stash/scripts/verify.sh all` before every PR. This includes `scripts/gate.sh`. It runs the commands below on the floor toolchain, stops at the first failure and names the step, and fails on a stray `stash`, `dump.rdb` or `*.aof`. A pass is exit status 0: read `$?` or redirect the output to a file, because a pipe into `tail` or `grep` reports the pipe's last command (two PR #36 commits went in on a failed gate that way). It needs `golangci-lint` at the version `ci.yml` pins, on `PATH` or in `GOLANGCI_LINT`, and prints the install command for any other.
 
 What it runs, from the repo root, mirroring `.github/workflows/ci.yml`:
 
@@ -28,7 +28,7 @@ for t in darwin/amd64 darwin/arm64 windows/amd64; do CGO_ENABLED=0 GOOS=${t%/*} 
 
 ## Conventions
 
-- Standard library only, in code and tests: lint (`depguard` in `.golangci.yml`) fails any import outside the standard library and this module. `go.mod` has no `require` block and there is no `go.sum`; lint does not check that, review does. Reach for `syscall` and the standard library instead, as the epoll/kqueue pollers do (PR #36 rejected `golang.org/x/sys`).
+- Standard library only, in code and tests: lint (`depguard` in `.golangci.yml`) fails any import outside the standard library and this module. `go.mod` has no `require` block and there is no `go.sum`; `TestTheModuleHasNoDependencyOrToolchainOverrides` checks both. Reach for `syscall` and the standard library instead, as the epoll/kqueue pollers do (PR #36 rejected `golang.org/x/sys`).
 - Write Go 1.21. Loop variables are shared across iterations even on new toolchains, so copy one before a closure or goroutine captures it, as `newSequencer` in `internal/command/sequencer.go` does. Raising the floor is its own change, decided by the owner, with no `toolchain` line.
 - Generic skills are installed globally: never vendor them into `.agents/skills/` or add a `skills-lock.json` (removed twice, last in f6e2ace). `.agents/skills/` holds only skills written for this repo, today `verify-stash`, and is the canonical copy that Codex and other agents read. Claude Code loads project skills only from `.claude/skills/`, so each skill also has a relative symlink there, `.claude/skills/<name>` -> `../../.agents/skills/<name>`. A new skill needs both; `test/agent_skills_test.go` fails without the link. The per-repo settings skills read are `## Agent skills` below and `docs/agents/`.
 - Unsupported input fails explicitly: an unrecognized modifier returns `ERR syntax error`. Wire errors use Redis's exact text through the `Err*` sentinels and `newRESPError` in `internal/command/executor.go`. Go errors start with their package (`"aof: ..."`, `"server: ..."`).
@@ -65,7 +65,7 @@ for t in darwin/amd64 darwin/arm64 windows/amd64; do CGO_ENABLED=0 GOOS=${t%/*} 
 - `stash`, `dump.rdb` and `*.aof` are not gitignored. Delete any you created before committing, so `git status --porcelain` shows only your changes.
 - `server` cannot import `command`, so `server.New` builds the executor once, from `server.Services`, with the constructor it is given (`cmd/stash` adapts `command.New`), and calls it through the required `server.CommandExecutor` interface in `internal/server/executor.go`. A renamed method is a compile error, and `command.New` refuses a `Services` with a nil collaborator. Work the server does on its own initiative goes through the interface's `RunBackgroundUnit` (the expiry sweep's runner in `server.New`, the maxmemory enforcement at startup, a full resync's keyspace swap), and an AOF rewrite's snapshot through its `BeginBackgroundWrite`; a new piece of such work that removes keys outside a Background unit records no `DEL` and invalidates no `WATCH`.
 - CodeQL (enabled in repo settings, not in `.github/workflows`) flags an `int64` to `int` conversion bounded by the `min` builtin as high severity. Write an explicit clamp (6db82b0).
-- CI only vets darwin and windows. The kqueue poller (`internal/server/poller_darwin.go`) and the darwin paths in `internal/server/output/peer_unix.go` have never run in CI: after changing them, run `go test ./...` natively on macOS, and say in the PR whether you did.
+- CI runs native macOS tests on stable Go and cross-vets Windows. After changing `internal/server/poller_darwin.go` or `internal/server/output/peer_unix.go`, report the native macOS result in the PR.
 
 ## Docs
 
@@ -78,6 +78,7 @@ The code is the source of truth: when docs and behavior disagree, fix the docs. 
 - Touching replication, auth or bind behavior: `docs/guides/replication.md`, `docs/guides/securing-a-server.md`.
 - Touching `internal/server`, `internal/replication`, the sequencer, or storage locking: `docs/architecture/overview.md`.
 - Proposing a feature: README.md "Current boundaries" first; the gaps listed there are deliberate.
+- Recovery, ordering and transaction changes: follow [Recovery contracts](docs/architecture/recovery-contracts.md) and keep the IDs in `test/testdata/requirements.json` stable.
 - Durability, performance or security work: PR #36's body (`gh pr view 36`) records decisions D1 to D20, the deferred list, and "Measured and rejected (do not redo)".
 - Adding a doc: give it a row in `docs/README.md`.
 
@@ -88,6 +89,8 @@ Skills live in `.agents/skills/<name>/`, with a symlink per skill in `.claude/sk
 ### Verification
 
 Run `.agents/skills/verify-stash/scripts/verify.sh all` and read its exit status and named skips. It runs the mandatory `scripts/gate.sh` with fresh normal and race tests, then drives private loopback servers over RESP to check strings, event-loop blocking behavior, AOF replay and recovery. A missing linter fails the gate. Evidence goes to `/tmp/stash-verify/<run>/`.
+
+The cross-package checks in `test/testdata/requirements.json` must pass in both fresh test runs. Keep each ID stable when renaming a test. Use `forEachNetworkingMode` for the integration entries. Coordinate changes to the sequencer, request origins, output limits, persistence format, CI or these checks with the maintainer. Explain the preserved invariant, a failing counterexample and any compatibility impact in the PR.
 
 ### Issue tracker
 

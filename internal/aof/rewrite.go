@@ -42,6 +42,15 @@ func GenerateRewrite(img *storage.Image, writer io.Writer) (RewriteStats, error)
 		return stats, fmt.Errorf("aof: generate rewrite: %w", err)
 	}
 
+	// A zero-byte file asks startup to import the RDB seed. Leave a
+	// replayable no-op instead, even when the last key has been deleted.
+	if stats.Commands == 0 {
+		marker := protocol.Array{Elements: []protocol.Value{protocol.TextBulkString{Value: "PING"}}}
+		if err := protocol.WriteValue(writer, marker); err != nil {
+			return stats, fmt.Errorf("aof: write empty image: %w", err)
+		}
+		stats.Commands++
+	}
 	return stats, nil
 }
 

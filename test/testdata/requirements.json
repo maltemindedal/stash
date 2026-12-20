@@ -1,0 +1,38 @@
+[
+  {
+    "id": "REC-01",
+    "rule": "Increment preserves an inherited deadline across restart",
+    "package": "test",
+    "test": "TestIncrementKeepsItsOriginalDeadlineAcrossRestarts"
+  },
+  {
+    "id": "REC-02",
+    "rule": "An empty rewrite supersedes the RDB seed",
+    "package": "test",
+    "test": "TestAnEmptyRewriteDoesNotLoadTheSeedAgain"
+  },
+  {
+    "id": "FILE-01",
+    "rule": "The AOF and snapshots have distinct destinations",
+    "package": "internal/server",
+    "test": "TestStartupRejectsOverlappingPersistencePathsBeforeOpeningTheLog"
+  },
+  {
+    "id": "TX-01",
+    "rule": "WATCH includes empty key names and detects expiry before EXEC",
+    "package": "test",
+    "test": "TestWatchAbortsOnEmptyKeysAndUnobservedOrPassiveExpiry"
+  },
+  {
+    "id": "QA-01",
+    "rule": "Startup eviction survives another restart from AOF or RDB seed",
+    "package": "test",
+    "test": "TestKeysEvictedAtStartupStayEvictedAfterARestart"
+  },
+  {
+    "id": "ORD-01",
+    "rule": "Concurrent writes replay in execution order for conflicting keys",
+    "package": "test",
+    "test": "TestAOFRecordsConcurrentWritesInExecutionOrder"
+  }
+]

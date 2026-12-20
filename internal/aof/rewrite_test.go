@@ -235,11 +235,12 @@ func TestRewriteKeepsTheAbsoluteDeadlineOfAStringKey(t *testing.T) {
 	tests := []struct {
 		name      string
 		expiresAt int64
+		keys      int
 		want      [][]string
 	}{
-		{name: "a TTL an hour out", expiresAt: inAnHour, want: [][]string{{"SET", "k", "v", "PXAT", strconv.FormatInt(inAnHour, 10)}}},
-		{name: "no TTL", expiresAt: 0, want: [][]string{{"SET", "k", "v"}}},
-		{name: "a passed deadline", expiresAt: time.Now().Add(-time.Second).UnixMilli(), want: nil},
+		{name: "a TTL an hour out", keys: 1, expiresAt: inAnHour, want: [][]string{{"SET", "k", "v", "PXAT", strconv.FormatInt(inAnHour, 10)}}},
+		{name: "no TTL", keys: 1, expiresAt: 0, want: [][]string{{"SET", "k", "v"}}},
+		{name: "a passed deadline", expiresAt: time.Now().Add(-time.Second).UnixMilli(), want: [][]string{{"PING"}}},
 	}
 
 	for _, tt := range tests {
@@ -252,8 +253,8 @@ func TestRewriteKeepsTheAbsoluteDeadlineOfAStringKey(t *testing.T) {
 			if got := rewriteCommands(t, out); !reflect.DeepEqual(got, tt.want) {
 				t.Fatalf("rewrite = %q, want %q", got, tt.want)
 			}
-			if stats.Keys != len(tt.want) || stats.Commands != len(tt.want) {
-				t.Fatalf("stats = %+v, want %d key and command", stats, len(tt.want))
+			if stats.Keys != tt.keys || stats.Commands != len(tt.want) {
+				t.Fatalf("stats = %+v, want %d keys and %d commands", stats, tt.keys, len(tt.want))
 			}
 		})
 	}

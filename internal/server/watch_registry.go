@@ -23,10 +23,6 @@ func (r *WatchRegistry) Watch(state *ClientState, keys ...string) {
 	defer r.mu.Unlock()
 
 	for _, key := range keys {
-		if key == "" {
-			continue
-		}
-
 		watchers := r.watchers[key]
 		if watchers == nil {
 			watchers = make(map[uint64]*ClientState)

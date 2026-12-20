@@ -81,7 +81,7 @@ ensure_build() {
 }
 
 report_tests() {
-  python3 "$HERE/results.py" "$1"
+  python3 "$HERE/results.py" "$1" "$ROOT/test/testdata/requirements.json"
   case $? in
     0) ;;
     3) SKIPPED=1 ;;

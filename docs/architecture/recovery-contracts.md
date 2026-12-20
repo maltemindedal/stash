@@ -1,0 +1,53 @@
+# Recovery contracts
+
+Stash is a single-process teaching server. The [command reference](../reference/commands.md) defines the supported RESP2 subset. The [architecture overview](overview.md) describes the packages and locking rules. This page records the decisions that matter when a change crosses a restart, a replica link or a transaction boundary.
+
+## Decisions in the implementation
+
+| Requirement | Decision | What would break without it |
+| --- | --- | --- |
+| REC-01 | Capture the increment result and its inherited deadline under the same shard lock. Send both in one existing `SET` frame with `PXAT`. Keep ordinary increments compact. | A late replay of a bare increment can create a persistent counter where a live counter expired. |
+| REC-02 | Write a single `PING` when a rewrite has no live keys. Keep the existing missing or zero-byte AOF fallback for first import. | A restart with an RDB seed could undo deletion of the last key. |
+| FILE-01 | Compare file identities and resolve missing destinations before replay or repair. The two snapshot flags can share a file. | Repair or shutdown could overwrite another persistence file. |
+| TX-01 | Watch every key name, including the empty string. Preserve the earliest live deadline across repeated watches and check it at `EXEC` under the exclusive gate. | An expired value may have disappeared without an observed write. |
+| QA-01 | Exercise both startup sources with a memory limit, then restart without it. Check the source fixture before starting. | Two AOF cases can pass under different labels while the RDB seed path goes untested. |
+| ORD-01 | Keep write stripes held through recording after releasing shard locks. | Conflicting writes can reach the log in the opposite order to the store. |
+
+The [requirements index](../../test/testdata/requirements.json) maps these IDs to executable tests. The verifier checks for passing results in both normal and race runs, including each available networking mode for integration cases. It cannot tell whether an assertion was weakened. Review edits to the index, verifier, CI and tests together with the affected code. Retain the ID when renaming a test.
+
+## Trace a change from the wire to disk
+
+REC-01 is a reference example for a command that keeps a TTL.
+
+```text
+authenticated INCR n
+  -> command handler -> storage mutation (9 becomes 10, deadline D)
+  -> request effects -> SET n 10 PXAT D -> AOF and replica stream
+  -> integer reply 10 on success
+```
+
+The storage test controls the clock at the deadline. The command test inspects both destinations. The TCP test checks authentication, writes before expiry, waits past the deadline and restarts twice. The original counter must be absent. Incrementing a second key after expiry must start at 1 and survive the next restart.
+
+```bash
+export GOTOOLCHAIN=go1.21.13
+go test -count=1 ./internal/storage -run '^TestIncrementReportsTheDeadlineOnlyWhileTheKeyIsLive$'
+go test -count=1 ./internal/command -run '^TestExecutorDetailedPropagation$/^INCR'
+go test -count=1 ./test -run '^TestIncrementKeepsItsOriginalDeadlineAcrossRestarts$'
+```
+
+Use a separate worktree, temporary data directory and ephemeral loopback port per task. Coordinate changes to the command table, sequencer and integration fixtures. Add a failing case first and review it against the old behavior. Run [full verification](../../CONTRIBUTING.md#verification-commands) before opening a PR. These checks cover selected histories. They do not prove crash safety or every possible interleaving.
+
+## Restore and rollback
+
+1. Stop writes and keep an untouched copy of the original files, flags and binary version. Work on a second copy. Startup can truncate a torn final command.
+2. Choose the [authoritative file](../guides/persistence.md#understand-the-aofrdb-precedence). A legacy empty AOF alone cannot distinguish a first import from an empty rewrite. Confirm the intended state before supplying an RDB seed. Remove the seed flag after a successful import.
+3. Start on isolated loopback with dumping and upstream replication disabled. Check representative values, absent keys, deadlines, collection order and startup warnings. Stop cleanly and repeat. A successful `PING` only establishes that the server answers.
+4. Before upgrading, try the previous binary on a separate copy of the new log. Compare results and retain the original backup. Restoring that backup loses later writes unless they can be reconciled. A rewrite preserves the running state, including any earlier mistakes.
+
+## Open decisions before wider use
+
+- **Expiry.** Resolve [delayed bitmap and HyperLogLog replay](../guides/persistence.md#what-ttls-do-across-a-restart). Compare a compact deadline-aware record with full value logging. Measure log growth, allocation and replica lag for large bitmaps and test old readers before adopting a new format.
+- **Acknowledgements.** Decide whether errors must roll back in-memory writes and whether a whole transaction must survive a crash together. Today an [append failure](../guides/persistence.md#watching-for-write-failures) can follow a mutation, and a transaction logs individual commands.
+- **Capacity.** Measure peak process memory, queue depth, disk backlog and service latency during slow reads, stalled disk writes, large transactions, rewrite and resync. Set byte and time limits and choose when to refuse new work before promising bounded resource use. Verify that healthy clients make progress and recovery drains the backlog.
+- **Replication.** Keep [partial replication](../guides/replication.md) explicit. A stricter mode would need complete snapshots and streams, a local write policy and consistent recovery after an interrupted resync. Check actual data after reconnect before considering promotion.
+- **Distribution.** Keep the Go language floor separate from the supported toolchain used for a release. Require native tests on each advertised platform, a vulnerability review, tested restore and rollback, and named release and incident owners. Review [transport and access controls](../guides/securing-a-server.md), data retention and applicable law for the intended deployment.

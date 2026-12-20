@@ -11,7 +11,7 @@ Users touch Stash over TCP with RESP (`redis-cli` or any client). Contributors t
 .agents/skills/verify-stash/scripts/verify.sh <doctor|build|test|gate|launch|drive|persist|event-loop|recovery|stop|cleanup|all>
 ```
 
-Each step prints `PASS`/`FAIL`/`SKIP` lines and ends with `RESULT: PASS`, `RESULT: PASS with SKIP` or `RESULT: FAIL`. The exit code is 0 unless something failed. A SKIP still means that step is unverified.
+Each step prints `PASS`/`FAIL`/`SKIP` lines and ends with `RESULT: PASS`, `RESULT: PASS with SKIP` or `RESULT: FAIL`. The exit code is 0 unless something failed. A SKIP still means that step is unverified. The test summary requires a fresh pass for each entry in `test/testdata/requirements.json`, including both networking modes on Linux and macOS for integration tests. A missing required result or skipped required subtest fails the run.
 
 ## Launch
 

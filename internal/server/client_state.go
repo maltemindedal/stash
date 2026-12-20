@@ -24,6 +24,7 @@ type ClientState struct {
 
 	watchRegistry *WatchRegistry
 	watchedKeys   map[string]struct{}
+	watchDeadline int64
 	// pubSubRegistry and subscribedChannels mirror the same exact-channel
 	// membership. Registry mutations take PubSubRegistry.mu before mutating the
 	// client-local subscribedChannels set via ClientState.mu.
@@ -293,6 +294,26 @@ func (s *ClientState) WatchKeys(keys ...string) {
 	registry.Watch(s, keys...)
 }
 
+// WatchUntil remembers the earliest live expiry across repeated WATCH calls.
+// An expired key may have disappeared without a write notifying the registry.
+func (s *ClientState) WatchUntil(deadline int64) {
+	if deadline == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.watchDeadline == 0 || deadline < s.watchDeadline {
+		s.watchDeadline = deadline
+	}
+}
+
+// WatchDeadline returns zero if no watched key had a live expiry.
+func (s *ClientState) WatchDeadline() int64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.watchDeadline
+}
+
 // UnwatchAll removes all watched keys for the client and clears failure state.
 func (s *ClientState) UnwatchAll() {
 	s.mu.RLock()
@@ -454,6 +475,7 @@ func (s *ClientState) drainWatchedKeys() []string {
 		keys = append(keys, key)
 	}
 	clear(s.watchedKeys)
+	s.watchDeadline = 0
 	return keys
 }
 
