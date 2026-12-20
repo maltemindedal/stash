@@ -121,7 +121,7 @@ The server runs each request through `Handle` with a `server.Call`: the request'
 
 Only AOF replay and the master stream may send `SETBIT.IFTTL` and `PFADD.IFTTL`. Before taking locks, `decodeCall` maps these frames to the existing commands with a storage condition. This preserves key ordering and argument validation. Under the shard lock, `mutateString` checks the condition and captures the inherited deadline. See [recovery contracts](recovery-contracts.md).
 
-A queue-time validation error marks a transaction dirty. Its client state drops all queued commands and stops copying new arguments until the transaction ends. The queue of a valid transaction remains unbounded.
+A queue-time validation error marks a transaction dirty. This includes a complete RESP frame that `Handle` cannot decode into a command, before the queue validator runs. Its client state drops all queued commands and stops copying new arguments until the transaction ends. The queue of a valid transaction remains unbounded.
 
 Implemented commands cover strings, bitmaps, HyperLogLog, hashes, lists, sets, sorted sets, geospatial data, streams, transactions, pub/sub, replication handshakes, `WAIT`, `BGREWRITEAOF`, `INFO`, `SLOWLOG`, and `MONITOR`. The `commandSpecs` table registers each command with its handler, argument validator, and replication and durability flags. The [command reference](../reference/commands.md) documents that table for users.
 

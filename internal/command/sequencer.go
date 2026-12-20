@@ -277,6 +277,12 @@ func (e *Executor) sequenceModeFor(request *Request) sequenceMode {
 func (e *Executor) Handle(ctx context.Context, call server.Call, value protocol.Value) (server.ExecuteResult, error) {
 	request, err := decodeCall(call, value)
 	if err != nil {
+		// A complete RESP frame can still be an invalid command. It
+		// never reaches maybeQueueRequest, so invalidate the client's
+		// MULTI here just as we do for a command with invalid arguments.
+		if call.Origin == record.OriginClient && call.Client != nil && call.Client.InTransactionActive() {
+			call.Client.MarkTransactionDirty()
+		}
 		return server.ExecuteResult{}, err
 	}
 	if err := e.admit(request); err != nil {

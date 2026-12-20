@@ -42,6 +42,12 @@
     "test": "TestWatchAbortsOnEmptyKeysAndUnobservedOrPassiveExpiry"
   },
   {
+    "id": "TX-03",
+    "rule": "An invalid command frame inside MULTI aborts all queued commands",
+    "package": "test",
+    "test": "TestInvalidCommandFramesAbortTheWholeTransaction"
+  },
+  {
     "id": "QA-01",
     "rule": "Startup eviction survives another restart from AOF or RDB seed",
     "package": "test",
