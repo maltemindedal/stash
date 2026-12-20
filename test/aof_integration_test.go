@@ -453,6 +453,38 @@ func TestAnEmptyRewriteDoesNotLoadTheSeedAgain(t *testing.T) {
 	})
 }
 
+func TestRewriteKeepsAppendingThroughTheConfiguredSymlink(t *testing.T) {
+	forEachNetworkingMode(t, defaultTestConfig(), func(t *testing.T, base config.Config) {
+		dir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, "volume"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join("volume", "store.aof")
+		cfg := aofConfig(base, filepath.Join(dir, "link"))
+		if err := os.Symlink(target, cfg.AOFPath); err != nil {
+			t.Fatal(err)
+		}
+		var logs synchronizedBuffer
+		addr, stop, errCh := startTestServerWithLogger(t, cfg, slog.New(slog.NewTextHandler(&logs, nil)))
+		defer stop()
+		conn, parser := dialClient(t, addr)
+		assertCommandResponse(t, conn, parser, protocol.SimpleString{Value: "OK"}, "SET", "before", "one")
+		assertCommandResponse(t, conn, parser, protocol.SimpleString{Value: "Background append only file rewriting started"}, "BGREWRITEAOF")
+		waitForLogFragments(t, &logs, 5*time.Second, "completed append-only file rewrite")
+		assertCommandResponse(t, conn, parser, protocol.SimpleString{Value: "OK"}, "SET", "after", "two")
+		closeTestResource(t, conn)
+		stop()
+		waitForServerStop(t, errCh)
+		if got, err := os.Readlink(cfg.AOFPath); err != nil || got != target {
+			t.Errorf("link after rewrite = %q, %v, want %q", got, err, target)
+		}
+		cfg.AOFPath = filepath.Join(dir, target)
+		if live := liveKeysAfterStart(t, cfg, []string{"before", "after"}); len(live) != 2 {
+			t.Fatalf("volume holds %v, want both keys", live)
+		}
+	})
+}
+
 func TestServerBGRewriteAOFCompactsAndReloads(t *testing.T) {
 	forEachNetworkingMode(t, defaultTestConfig(), func(t *testing.T, base config.Config) {
 		aofPath := filepath.Join(t.TempDir(), "appendonly.aof")

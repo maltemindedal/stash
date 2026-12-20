@@ -76,8 +76,8 @@ If any of these steps fails, Stash refuses to start with an error naming the AOF
 
 The rename replaces whatever it is renamed over, so Stash writes the keys only into a missing file or an empty regular file:
 
-- If the AOF path is a symbolic link, the keys go to the file the link leads to, which is the file Stash appends to afterwards, and the link stays in place. A link to a file that does not exist yet first gets that file created empty, as opening the AOF would create it. `BGREWRITEAOF` does not follow links yet: its rename replaces the link itself with a regular file in the link's directory.
-- A path that is not a regular file, such as `/dev/null` or `/dev/full`, looks empty, but the rename would put a regular file in its place. With an RDB snapshot that loads keys, Stash refuses to start before it opens the AOF. With no keys to write, it opens such a path as before.
+- If the AOF path is a symbolic link, the keys go to the file the link leads to, which is the file Stash appends to afterwards, and the link stays in place. A link to a file that does not exist yet first gets that file created empty, as opening the AOF would create it. `BGREWRITEAOF` also keeps the link in place. It creates its temporary file beside the resolved target and replaces that target, so later appends stay on the same volume.
+- A path that is not a regular file, such as `/dev/null` or `/dev/full`, looks empty, but the rename would put a regular file in its place. With an RDB snapshot that loads keys, Stash refuses to start before it opens the AOF. Without a seed, Stash can still open such a path for appending. It refuses to rewrite a non-regular file, including through a symbolic link.
 
 ```
 server: write the keys loaded from rdb "dump.rdb" into aof "/dev/null": aof: "/dev/null" is not a regular file, and seeding it would put one in its place

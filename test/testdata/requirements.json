@@ -30,6 +30,12 @@
     "test": "TestStartupRejectsOverlappingPersistencePathsBeforeOpeningTheLog"
   },
   {
+    "id": "FILE-02",
+    "rule": "Rewriting a linked AOF keeps later appends on its target volume",
+    "package": "test",
+    "test": "TestRewriteKeepsAppendingThroughTheConfiguredSymlink"
+  },
+  {
     "id": "TX-01",
     "rule": "WATCH includes empty key names and detects expiry before EXEC",
     "package": "test",

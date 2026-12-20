@@ -169,6 +169,26 @@ func TestRewriteSwapFailureKeepsBufferedWrites(t *testing.T) {
 	}
 }
 
+func TestRewritesRefuseToReplaceNonRegularFiles(t *testing.T) {
+	link := filepath.Join(t.TempDir(), "device")
+	if err := os.Symlink(os.DevNull, link); err != nil {
+		t.Fatal(err)
+	}
+	w, err := OpenWriter(context.Background(), link, PolicyNo, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A device may reject fsync. This writer has no worker or pending data.
+	defer func() { _ = w.file.Close() }()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // Even a broken implementation must not try to replace a device.
+	for _, start := range []func(context.Context, *storage.Store) error{w.BeginRewrite, w.RequestRewrite} {
+		if err := start(ctx, storage.NewStore()); err == nil || err.Error() != "aof: cannot rewrite a non-regular file" {
+			t.Fatalf("rewrite over a device returned %v", err)
+		}
+	}
+}
+
 // TestBeginRewriteConcurrentWithClose starts rewrites while the writer is being
 // closed. BeginRewrite added to the writer's WaitGroup after releasing the lock
 // that Close's Wait is ordered against, which the race detector reports as a
