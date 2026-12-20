@@ -453,8 +453,10 @@ func (s *Server) persistSnapshot() error {
 
 func (s *Server) createClientState(clientID uint64) *ClientState {
 	state := &ClientState{
-		ID:            clientID,
-		Authenticated: s.cfg.RequirePass == "",
+		ID:                     clientID,
+		Authenticated:          s.cfg.RequirePass == "",
+		maxTransactionCommands: s.cfg.MaxTransactionCommands,
+		maxTransactionBytes:    s.cfg.MaxTransactionBytes,
 	}
 	state.SetWatchRegistry(s.watchRegistry)
 	state.SetPubSubRegistry(s.pubSubRegistry)

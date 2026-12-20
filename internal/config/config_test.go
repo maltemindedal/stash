@@ -12,10 +12,12 @@ import (
 
 func TestParseFlagsRejectsInvalidValues(t *testing.T) {
 	cases := map[string][]string{
-		"negative maxclients": {"--maxclients=-1"},
-		"port too large":      {"--port=70000"},
-		"negative port":       {"--port=-1"},
-		"negative maxmemory":  {"--maxmemory=-1"},
+		"negative queue count": {"--max-transaction-commands=-1"},
+		"negative queue bytes": {"--max-transaction-bytes=-1"},
+		"negative maxclients":  {"--maxclients=-1"},
+		"port too large":       {"--port=70000"},
+		"negative port":        {"--port=-1"},
+		"negative maxmemory":   {"--maxmemory=-1"},
 	}
 	for name, args := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -23,6 +25,26 @@ func TestParseFlagsRejectsInvalidValues(t *testing.T) {
 			fs.SetOutput(io.Discard)
 			if _, err := parseFlags(fs, args); err == nil {
 				t.Fatalf("parseFlags(%v) error = nil, want validation failure", args)
+			}
+		})
+	}
+}
+
+func TestTransactionLimitsAreOptIn(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		commands int
+		bytes    int64
+	}{
+		{"default", nil, 0, 0},
+		{"disabled", []string{"--max-transaction-commands=0", "--max-transaction-bytes=0"}, 0, 0},
+		{"enabled", []string{"--max-transaction-commands=3", "--max-transaction-bytes=4294967296"}, 3, 1 << 32},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := parseFlags(flag.NewFlagSet("stash-test", flag.ContinueOnError), tc.args)
+			if err != nil || cfg.MaxTransactionCommands != tc.commands || cfg.MaxTransactionBytes != tc.bytes {
+				t.Fatalf("transaction limits = (%d, %d), error = %v", cfg.MaxTransactionCommands, cfg.MaxTransactionBytes, err)
 			}
 		})
 	}

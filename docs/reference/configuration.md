@@ -19,6 +19,8 @@ Stash is configured entirely through command-line flags. There is no configurati
 | `--aof` | string | *(empty)* | Path to an append-only file for durable command logging. Empty disables AOF. When `--rdb` loads keys into a missing or empty AOF, the path must be a regular file or a symbolic link to one: `/dev/null`, or any other path that is not a regular file, then stops startup. See [AOF/RDB precedence](../guides/persistence.md#understand-the-aofrdb-precedence). |
 | `--appendfsync` | string | `everysec` | Fsync policy: `always`, `everysec`, or `no`. Rejected at startup if the value is anything else. |
 | `--maxmemory` | int64 | `0` | Approximate keyspace memory limit in bytes. `0` disables memory-pressure eviction. Negative values are rejected. |
+| `--max-transaction-commands` | int | `0` | Commands permitted in one client's `MULTI` queue. Zero disables this limit. |
+| `--max-transaction-bytes` | int64 | `0` | Estimated bytes permitted in one client's `MULTI` queue. Zero disables this limit. |
 | `--maxclients` | int | `10000` | Maximum concurrent client connections. `0` disables the limit. Negative values are rejected. |
 | `--slowlog-log-slower-than` | int | `10000` | Slowlog threshold in **microseconds**. `0` logs every command; any negative value disables the slowlog. See the [note below](#--slowlog-log-slower-than). |
 | `--replicaof` | string | *(empty)* | Upstream master address in `host:port` form. Setting it puts the server in replica mode. The replica reconnects, with a growing wait of 1 to 30 seconds, if the link drops. |
@@ -79,6 +81,12 @@ The value is case-insensitive and trimmed. It only takes effect when `--aof` is 
 
 Accounting is approximate keyspace accounting, not process RSS. When usage passes the limit, the store evicts sampled least-recently-used candidates. See [Memory limits and eviction](../guides/memory-and-eviction.md).
 
+### Transaction queues
+
+Use either limit or both. For example, `--max-transaction-commands 100 --max-transaction-bytes 1048576` allows up to 100 commands and 1 MiB per queue. The first command to exceed either limit gets `ERR transaction queue limit exceeded`. Stash releases the queue and `EXEC` returns `EXECABORT`. `DISCARD` also clears the error.
+
+The estimate counts the command name and argument bytes, plus 40 bytes per command and 24 per argument, even when empty. These fixed charges approximate 64-bit Go headers on every platform. `SET k v` costs 93 bytes. This budget excludes the incoming request, allocator overhead, spare slice capacity, watched keys, execution and replies. Each client gets its own budget.
+
 ### `--event-loop`
 
 Supported on Linux (`epoll`) and macOS (`kqueue`). Every other platform, including Windows, logs a warning at startup and falls back to goroutine-per-connection, so the flag is safe to set anywhere.
@@ -95,6 +103,7 @@ The server exits with status `2` and writes to stderr when:
 
 - `--maxmemory` is negative
 - `--maxclients` is negative
+- `--max-transaction-commands` or `--max-transaction-bytes` is negative
 - `--auth-timeout` is negative
 - `--port` is outside `0`–`65535`
 - `--appendfsync` is not `always`, `everysec`, or `no`

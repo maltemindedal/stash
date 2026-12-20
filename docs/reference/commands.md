@@ -149,6 +149,8 @@ Positions are stored as 52-bit interleaved geohash scores in a regular sorted se
 
 A validation error while queuing a command discards the queued arguments immediately. This includes an empty command array or a null argument in a complete RESP frame. Later valid commands still receive `QUEUED`, but Stash does not retain them. `EXEC` replies with `EXECABORT` and runs none of the commands.
 
+The optional [transaction queue limits](configuration.md#transaction-queues) apply when queuing commands. Exceeding either limit returns `ERR transaction queue limit exceeded` and aborts the transaction in the same way.
+
 Queued commands propagate and persist individually when `EXEC` runs them. Errors during execution do not roll back earlier commands. A crash can leave only a prefix of those commands in the AOF.
 
 `WATCH` provides optimistic invalidation. If a watched key changes before `EXEC`, the transaction aborts. This includes an empty key name and a live key whose deadline passes before `EXEC`, even if no expiry sweep ran. Repeated `WATCH` calls extend the set of watched keys.

@@ -16,6 +16,8 @@ var (
 	ErrMultiNested = errors.New("MULTI calls can not be nested")
 	// ErrWatchInsideMulti reports that WATCH was called inside a MULTI block.
 	ErrWatchInsideMulti = errors.New("WATCH inside MULTI is not allowed")
+	// ErrTransactionLimit reports a command that exceeded a configured MULTI limit.
+	ErrTransactionLimit = errors.New("transaction queue limit exceeded")
 	// ErrExecAbort reports that EXEC aborted because queue-time validation failed.
 	ErrExecAbort = errors.New("transaction discarded because of previous errors")
 	// ErrNotAllowedInTransaction reports that a command that cannot run inside a

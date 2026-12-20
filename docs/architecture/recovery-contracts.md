@@ -14,6 +14,7 @@ Stash is a single-process teaching server. The [command reference](../reference/
 | FILE-02 | Rewrite the regular file opened through an AOF symlink. Refuse rewrites of special files. | Replacing the link could move later writes off the intended volume. |
 | TX-01 | Watch every key name, including the empty string. Preserve the earliest live deadline across repeated watches and check it at `EXEC` under the exclusive gate. | An expired value may have disappeared without an observed write. |
 | TX-03 | Abort the whole queue if a complete RESP frame cannot be decoded into a command inside `MULTI`. | A rejected command could leave writes on both sides executable. |
+| CAP-01 | Check configured per-client transaction limits before copying arguments and discard the whole queue on overflow. | Keyspace accounting excludes queued commands. A rejected command must never leave a prefix executable. |
 | QA-01 | Exercise both startup sources with a memory limit, then restart without it. Check the source fixture before starting. | Two AOF cases can pass under different labels while the RDB seed path goes untested. |
 | ORD-01 | Keep write stripes held through recording after releasing shard locks. | Conflicting writes can reach the log in the opposite order to the store. |
 
@@ -51,6 +52,6 @@ Use a separate worktree, temporary data directory and ephemeral loopback port pe
 ## Open decisions before wider use
 
 - **Acknowledgements.** Decide whether errors must roll back in-memory writes and whether a whole transaction must survive a crash together. Today an [append failure](../guides/persistence.md#watching-for-write-failures) can follow a mutation, and a transaction logs individual commands.
-- **Capacity.** Measure peak process memory, queue depth, disk backlog and service latency during slow reads, stalled disk writes, large transactions, rewrite and resync. Set byte and time limits and choose when to refuse new work before promising bounded resource use. Verify that healthy clients make progress and recovery drains the backlog.
+- **Capacity.** Measure peak process memory, queue depth, disk backlog and service latency during slow reads, stalled disk writes, large transactions, rewrite and resync. Beyond the optional [transaction queue limits](../reference/configuration.md#transaction-queues), set byte and time limits and choose when to refuse new work before promising bounded resource use. Verify that healthy clients make progress and recovery drains the backlog.
 - **Replication.** Keep [partial replication](../guides/replication.md) explicit. A stricter mode would need complete snapshots and streams, a local write policy and consistent recovery after an interrupted resync. Check actual data after reconnect before considering promotion.
 - **Distribution.** Keep the Go language floor separate from the supported toolchain used for a release. Require native tests on each advertised platform, a vulnerability review, tested restore and rollback, and named release and incident owners. Review [transport and access controls](../guides/securing-a-server.md), data retention and applicable law for the intended deployment.

@@ -44,6 +44,10 @@ type ClientState struct {
 	TxFailed          bool
 	TxDirty           bool
 	TxQueue           []QueuedCommand
+
+	maxTransactionCommands int
+	maxTransactionBytes    int64
+	txBytes                int64
 }
 
 // BeginTransaction marks the client as inside a transaction.
@@ -60,7 +64,7 @@ func (s *ClientState) BeginTransaction() bool {
 
 	s.InTransaction = true
 	s.TxDirty = false
-	s.TxQueue = nil
+	s.clearQueueLocked()
 	return true
 }
 
@@ -265,15 +269,21 @@ func (s *ClientState) InTransactionActive() bool {
 	return s.InTransaction
 }
 
-// EnqueueCommand copies a command into the queue unless EXEC must abort.
-func (s *ClientState) EnqueueCommand(name string, args [][]byte) {
+// EnqueueCommand returns false only for the command that exceeds a limit.
+// This invalidates the entire queue before any arguments are copied.
+func (s *ClientState) EnqueueCommand(name string, args [][]byte) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	// Later valid commands still get QUEUED, but EXEC must abort after
 	// a queue-time error. Do not copy arguments that can never run.
 	if s.TxDirty {
-		return
+		return true
+	}
+	if !s.reserveCommandLocked(name, args) {
+		s.TxDirty = true
+		s.clearQueueLocked()
+		return false
 	}
 	queuedArgs := make([][]byte, 0, len(args))
 	for _, arg := range args {
@@ -284,6 +294,33 @@ func (s *ClientState) EnqueueCommand(name string, args [][]byte) {
 		Name: name,
 		Args: queuedArgs,
 	})
+	return true
+}
+
+// reserveCommandLocked uses fixed 64-bit header sizes on every platform.
+// Charge empty arguments too. Subtract from the remaining budget so even a
+// limit of MaxInt64 cannot wrap around when the next command is added.
+func (s *ClientState) reserveCommandLocked(name string, args [][]byte) bool {
+	if s.maxTransactionCommands > 0 && len(s.TxQueue) >= s.maxTransactionCommands {
+		return false
+	}
+	if s.maxTransactionBytes == 0 {
+		return true
+	}
+	const commandHeader, argumentHeader = 40, 24
+	left := s.maxTransactionBytes - s.txBytes
+	if left < commandHeader || int64(len(name)) > left-commandHeader {
+		return false
+	}
+	left -= commandHeader + int64(len(name))
+	for _, arg := range args {
+		if left < argumentHeader || int64(len(arg)) > left-argumentHeader {
+			return false
+		}
+		left -= argumentHeader + int64(len(arg))
+	}
+	s.txBytes = s.maxTransactionBytes - left
+	return true
 }
 
 // WatchKeys registers the supplied keys for optimistic locking.
@@ -435,7 +472,7 @@ func (s *ClientState) MarkTransactionDirty() {
 	defer s.mu.Unlock()
 
 	s.TxDirty = true
-	s.TxQueue = nil
+	s.clearQueueLocked()
 }
 
 func (s *ClientState) addWatchedKey(key string) {
@@ -497,6 +534,11 @@ func (s *ClientState) drainSubscribedChannels() []string {
 	return channels
 }
 
+func (s *ClientState) clearQueueLocked() {
+	s.TxQueue = nil
+	s.txBytes = 0
+}
+
 // DrainTransaction returns the queued commands and exits the transaction state.
 func (s *ClientState) DrainTransaction() []QueuedCommand {
 	s.mu.Lock()
@@ -505,7 +547,7 @@ func (s *ClientState) DrainTransaction() []QueuedCommand {
 	queued := s.TxQueue
 	s.InTransaction = false
 	s.TxDirty = false
-	s.TxQueue = nil
+	s.clearQueueLocked()
 	return queued
 }
 
@@ -517,5 +559,5 @@ func (s *ClientState) ResetTransaction() {
 	s.InTransaction = false
 	s.TxFailed = false
 	s.TxDirty = false
-	s.TxQueue = nil
+	s.clearQueueLocked()
 }

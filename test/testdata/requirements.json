@@ -48,6 +48,12 @@
     "test": "TestInvalidCommandFramesAbortTheWholeTransaction"
   },
   {
+    "id": "CAP-01",
+    "rule": "Transaction queue limits reject the whole transaction and isolate other clients",
+    "package": "test",
+    "test": "TestTransactionLimitsAbortTheQueueAndLeaveOtherClientsUsable"
+  },
+  {
     "id": "QA-01",
     "rule": "Startup eviction survives another restart from AOF or RDB seed",
     "package": "test",

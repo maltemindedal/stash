@@ -91,7 +91,7 @@ Use separate processes, private directories and network access controls for clie
 
 Treat AOFs, snapshots, backups and diagnostic output as sensitive data. Limit directory access to the service account and use encrypted storage if needed. Only load trusted files. AOF replay executes commands without a client login. Deleting a key does not erase its earlier values from log history or backups. Decide how long to keep copies and test recovery in isolation before storing real data.
 
-Set connection and process limits outside Stash as well as configuring `--maxclients`. The `--maxmemory` setting accounts for keys. Queued commands, pending writes on a failing disk, network buffers and snapshots can consume additional memory.
+Set connection and process limits outside Stash as well as configuring `--maxclients`. The `--maxmemory` setting accounts for keys. Set [transaction queue limits](../reference/configuration.md#transaction-queues) separately. Multiply the byte budget by the number of clients that can queue commands concurrently. Leave room for request buffers, replies, pending writes on a failing disk and snapshots.
 
 ## Known limitations
 
