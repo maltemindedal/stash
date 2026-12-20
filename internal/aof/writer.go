@@ -8,41 +8,20 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/maltemindedal/stash/internal/persistence"
 	"github.com/maltemindedal/stash/internal/storage"
 )
 
 var (
 	renameFile = os.Rename
 	removeFile = os.Remove
-	syncDir    = defaultSyncDir
+	syncDir    = persistence.SyncParent
 )
-
-// defaultSyncDir fsyncs the directory containing path so a preceding rename is
-// durable across a crash. On POSIX a rename's new directory entry is not
-// guaranteed to survive a crash until the parent directory's inode is fsynced;
-// without this a crash right after the swap can lose the just-written file. It
-// is a no-op on Windows, where directory handles cannot be synced this way.
-func defaultSyncDir(path string) error {
-	if runtime.GOOS == "windows" {
-		return nil
-	}
-	dir, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	syncErr := dir.Sync()
-	closeErr := dir.Close()
-	if syncErr != nil {
-		return syncErr
-	}
-	return closeErr
-}
 
 const (
 	// pendingFlushSize is how many bytes of commands Append collects under
@@ -150,10 +129,7 @@ func OpenWriter(ctx context.Context, path string, policy Policy, logger *slog.Lo
 		ctx = context.Background()
 	}
 
-	dir := filepath.Dir(path)
-	if dir == "" {
-		dir = "."
-	}
+	dir := persistence.ParentDir(path)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, fmt.Errorf("aof: create directory %q: %w", dir, err)
 	}
@@ -593,10 +569,7 @@ func (w *Writer) runRewrite(ctx context.Context, store *storage.Store) {
 	}
 
 	startedAt := time.Now()
-	dir := filepath.Dir(w.path)
-	if dir == "" {
-		dir = "."
-	}
+	dir := persistence.ParentDir(w.path)
 	tempFile, err := os.CreateTemp(dir, filepath.Base(w.path)+".rewrite-*")
 	if err != nil {
 		w.clearRewriteState(false)

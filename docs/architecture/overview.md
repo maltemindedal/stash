@@ -34,6 +34,10 @@ Holds startup configuration such as host, port, log level, TTL eviction settings
 
 Provides a small `log/slog` initializer so the whole server shares one structured logging setup.
 
+### `internal/persistence`
+
+The AOF and RDB writers use the same parent directory for creation, temporary files and syncing a rename. They leave the order of symbolic links and `..` intact for the filesystem to resolve.
+
 ### `internal/aof`
 
 Owns append-only-file durability.

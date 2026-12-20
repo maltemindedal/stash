@@ -7,32 +7,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"time"
 
+	"github.com/maltemindedal/stash/internal/persistence"
 	"github.com/maltemindedal/stash/internal/storage"
 )
 
-// syncDir fsyncs the directory containing path so a preceding rename is durable
-// across a crash. On POSIX a rename's new directory entry is not guaranteed to
-// survive a crash until the parent directory's inode is fsynced. It is a no-op
-// on Windows, where directory handles cannot be synced this way.
-var syncDir = func(path string) error {
-	if runtime.GOOS == "windows" {
-		return nil
-	}
-	dir, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	syncErr := dir.Sync()
-	closeErr := dir.Close()
-	if syncErr != nil {
-		return syncErr
-	}
-	return closeErr
-}
+var syncDir = persistence.SyncParent
 
 var emptySnapshot = func() []byte {
 	payload := make([]byte, 0, len(fileHeader)+1+8)
@@ -162,10 +144,7 @@ func SaveSnapshot(path string, entries []storage.StringSnapshotEntry) (stats Sna
 	}
 
 	payload, builtStats := BuildSnapshot(entries)
-	dir := filepath.Dir(path)
-	if dir == "" {
-		dir = "."
-	}
+	dir := persistence.ParentDir(path)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return SnapshotStats{}, fmt.Errorf("rdb: create snapshot directory %q: %w", dir, err)
 	}

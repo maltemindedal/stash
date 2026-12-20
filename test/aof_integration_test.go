@@ -453,6 +453,42 @@ func TestAnEmptyRewriteDoesNotLoadTheSeedAgain(t *testing.T) {
 	})
 }
 
+func TestPersistenceCreatesFilesUnderTheLinkedDirectory(t *testing.T) {
+	forEachNetworkingMode(t, defaultTestConfig(), func(t *testing.T, base config.Config) {
+		for _, name := range []string{"new log", "seeded log", "shutdown snapshot"} {
+			t.Run(name, func(t *testing.T) {
+				dir := t.TempDir()
+				if err := os.MkdirAll(filepath.Join(dir, "volume", "nested"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				link := filepath.Join(dir, "link")
+				if err := os.Symlink(filepath.Join("volume", "nested"), link); err != nil {
+					t.Fatal(err)
+				}
+				path := link + "/../new/store"
+				cfg := base
+				if name == "shutdown snapshot" {
+					cfg.DumpPath = path
+				} else {
+					cfg = aofConfig(base, path)
+				}
+				if name == "seeded log" {
+					cfg.RDBPath = writeTempRDBFile(t, buildTestRDB(
+						selectTestDB(0), testStringEntry([]byte("seed"), []byte("value")),
+					))
+				}
+				liveKeysAfterStart(t, cfg, nil)
+				if _, err := os.Stat(filepath.Join(dir, "volume", "new", "store")); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := os.Stat(filepath.Join(dir, "new")); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("unexpected directory beside the link, stat error = %v", err)
+				}
+			})
+		}
+	})
+}
+
 func TestRewriteKeepsAppendingThroughTheConfiguredSymlink(t *testing.T) {
 	forEachNetworkingMode(t, defaultTestConfig(), func(t *testing.T, base config.Config) {
 		dir := t.TempDir()

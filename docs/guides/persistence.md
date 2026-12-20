@@ -11,7 +11,7 @@ Stash offers two persistence mechanisms with different coverage. Choose based on
 
 The AOF can represent all supported data types. See the [expiry and version notes](#what-ttls-do-across-a-restart) before using it with bitmaps or HyperLogLog. RDB provides a fast string-only snapshot for startup and the replication handshake. It omits lists, hashes, sets, sorted sets, and streams, and logs the number of skipped keys.
 
-Give the AOF a dedicated path. Startup rejects an AOF that shares a file with `--rdb` or `--dump`, including the default `dump.rdb`. Otherwise shutdown could replace the command log with a string-only snapshot. You can still load and save the same RDB file. Use a private directory and stable paths throughout the run. The startup check cannot prevent another process changing links later.
+Give the AOF a dedicated path. Startup rejects an AOF that shares a file with `--rdb` or `--dump`, including the default `dump.rdb`. Otherwise shutdown could replace the command log with a string-only snapshot. You can still load and save the same RDB file. Use a private directory and stable paths throughout the run. The startup check cannot prevent another process changing links later. On Unix, `link/../new/store` creates `new` under the parent of the directory the link points to. Stash uses that same directory for temporary files and syncs it after a rename.
 
 ## Enable the append-only file
 
