@@ -145,7 +145,9 @@ Positions are stored as 52-bit interleaved geohash scores in a regular sorted se
 | `DISCARD` | – | – |
 | `WATCH <key> [key ...]` | – | – |
 
-Queued commands propagate and persist individually when `EXEC` runs them. `WATCH` provides optimistic invalidation. If a watched key changes before `EXEC`, the transaction aborts. This includes an empty key name and a live key whose deadline passes before `EXEC`, even if no expiry sweep ran. Repeated `WATCH` calls extend the set of watched keys.
+Queued commands propagate and persist individually when `EXEC` runs them. Errors during execution do not roll back earlier commands. A crash can leave only a prefix of those commands in the AOF.
+
+`WATCH` provides optimistic invalidation. If a watched key changes before `EXEC`, the transaction aborts. This includes an empty key name and a live key whose deadline passes before `EXEC`, even if no expiry sweep ran. Repeated `WATCH` calls extend the set of watched keys.
 
 `EXEC` runs alone: no other client's command executes while it does, so a watched key cannot change between `EXEC`'s check and its queued commands, and no other client can observe the transaction half way through. Because of that, a blocking command queued in a transaction does not wait: `BLPOP` on an empty list returns a null array, and `WAIT` returns the number of replicas that have acknowledged so far, as in Redis.
 
@@ -173,7 +175,7 @@ A subscriber that does not read is closed once 32 MiB of output is waiting for i
 | `PSYNC ? -1` | – | – |
 | `WAIT <numreplicas> <timeout>` | – | – |
 
-`REPLCONF` supports the `LISTENING-PORT` and `ACK` subcommands. `GETACK` is what a master sends its replicas, which answer it on their link; sent as a command it is refused with `ERR syntax error`. `WAIT` takes a replica count and a timeout in milliseconds, both non-negative; a timeout of `0` returns the current acknowledgement count immediately, and a timeout longer than about 292 years (the most a duration can hold) waits as long as that. On a password-protected master, replicas must authenticate before `REPLCONF` or `PSYNC`. `PSYNC` inside `MULTI` is refused when it is queued, with `ERR Command not allowed inside a transaction`, and `EXEC` then aborts the transaction, as in Redis. A `PSYNC` from a connection that is already a replica gets no reply and changes nothing, whatever its arguments, as in Redis. A `PSYNC` whose full resync snapshot would be larger than 512 MiB, the bulk string limit, is refused with `ERR full resync snapshot of <size> bytes exceeds the 536870912 byte limit of a bulk string`, and the connection stays a client. Redis has no such limit on its snapshot transfer.
+`REPLCONF` supports the `LISTENING-PORT` and `ACK` subcommands. `GETACK` is what a master sends its replicas, which answer it on their link; sent as a command it is refused with `ERR syntax error`. `WAIT` takes a replica count and a timeout in milliseconds, both non-negative; a timeout of `0` returns the current acknowledgement count immediately (Redis waits indefinitely), and a timeout longer than about 292 years (the most a duration can hold) waits as long as that. On a password-protected master, replicas must authenticate before `REPLCONF` or `PSYNC`. `PSYNC` inside `MULTI` is refused when it is queued, with `ERR Command not allowed inside a transaction`, and `EXEC` then aborts the transaction, as in Redis. A `PSYNC` from a connection that is already a replica gets no reply and changes nothing, whatever its arguments, as in Redis. A `PSYNC` whose full resync snapshot would be larger than 512 MiB, the bulk string limit, is refused with `ERR full resync snapshot of <size> bytes exceeds the 536870912 byte limit of a bulk string`, and the connection stays a client. Redis has no such limit on its snapshot transfer.
 
 See [Setting up replication](../guides/replication.md).
 

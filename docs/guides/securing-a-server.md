@@ -85,6 +85,14 @@ The append-only file and snapshots are created with mode `0600`. Parent director
 
 `SLOWLOG` and `MONITOR` redact `AUTH` arguments, so passwords do not appear in the slow query log or in a monitor stream, including for failed attempts. `MONITOR` shows other command arguments verbatim; `SLOWLOG` shows the first 128 bytes of each of the first 31 tokens (the command name counts as one). Any other secret passed as an argument can appear in `SLOWLOG GET` output and `MONITOR` streams.
 
+## Keep data in one trust domain
+
+Use separate processes, private directories and network access controls for clients that cannot trust each other. Key prefixes provide no isolation. A client with the shared password can read all keys, monitor other clients and request a replication snapshot. Protect both ends of a replication link.
+
+Treat AOFs, snapshots, backups and diagnostic output as sensitive data. Limit directory access to the service account and use encrypted storage if needed. Only load trusted files. AOF replay executes commands without a client login. Deleting a key does not erase its earlier values from log history or backups. Decide how long to keep copies and test recovery in isolation before storing real data.
+
+Set connection and process limits outside Stash as well as configuring `--maxclients`. The `--maxmemory` setting accounts for keys. Queued commands, pending writes on a failing disk, network buffers and snapshots can consume additional memory.
+
 ## Known limitations
 
 These are properties of the current implementation, not configuration mistakes:

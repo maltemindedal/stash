@@ -5,7 +5,7 @@ This tutorial takes you from a fresh clone to a running Stash server with data i
 ## Prerequisites
 
 - **Go 1.21 or newer.** The minimum is the `go` directive in [`go.mod`](../go.mod). Check yours with `go version`.
-- **A RESP client.** `redis-cli` is the easiest. Any RESP-capable TCP client works.
+- **A RESP2 client.** Use `redis-cli` in its default mode. Clients that require `HELLO` or other commands outside the [supported subset](reference/commands.md) may fail during setup.
 
 Stash needs no database or package downloads and has no `go.sum`.
 
@@ -121,7 +121,7 @@ Restart it with that snapshot to confirm your data survived:
 go run ./cmd/stash --port 6379 --rdb dump.rdb
 ```
 
-> RDB support covers string keys only, but reading and writing differ in strictness. The shutdown snapshot exports string values and logs a warning for each key of another type that it skips. Startup restores string keys from DB `0`. It refuses to start if the file selects another database, contains a non-string value, or uses an unsupported opcode. The loader cannot skip an unparseable value without losing the rest of the stream, so it rejects an incompatible Redis dump instead of silently dropping data. For durability across all supported data types, use the [append-only file](guides/persistence.md).
+> RDB support covers string keys only, but reading and writing differ in strictness. The shutdown snapshot exports string values and logs the number of keys of other types it skips. Startup restores string keys from DB `0`. It refuses to start if the file selects another database, contains a non-string value, or uses an unsupported opcode. The loader cannot skip an unparseable value without losing the rest of the stream, so it rejects an incompatible Redis dump instead of silently dropping data. See the [append-only file guide](guides/persistence.md) for collection support and recovery limits.
 
 ## Where to go next
 

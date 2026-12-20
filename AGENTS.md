@@ -78,6 +78,7 @@ The code is the source of truth: when docs and behavior disagree, fix the docs. 
 - Touching replication, auth or bind behavior: `docs/guides/replication.md`, `docs/guides/securing-a-server.md`.
 - Touching `internal/server`, `internal/replication`, the sequencer, or storage locking: `docs/architecture/overview.md`.
 - Proposing a feature: README.md "Current boundaries" first; the gaps listed there are deliberate.
+- Recovery, ordering and transaction changes: follow [Recovery contracts](docs/architecture/recovery-contracts.md) and keep the IDs in `test/testdata/requirements.json` stable.
 - Durability, performance or security work: PR #36's body (`gh pr view 36`) records decisions D1 to D20, the deferred list, and "Measured and rejected (do not redo)".
 - Adding a doc: give it a row in `docs/README.md`.
 

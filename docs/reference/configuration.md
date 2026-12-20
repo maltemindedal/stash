@@ -95,6 +95,7 @@ The server exits with status `2` and writes to stderr when:
 
 - `--maxmemory` is negative
 - `--maxclients` is negative
+- `--auth-timeout` is negative
 - `--port` is outside `0`–`65535`
 - `--appendfsync` is not `always`, `everysec`, or `no`
 - `--slowlog-log-slower-than` is not an integer
