@@ -453,6 +453,59 @@ func TestAnEmptyRewriteDoesNotLoadTheSeedAgain(t *testing.T) {
 	})
 }
 
+func TestTransactionLimitsAbortTheQueueAndLeaveOtherClientsUsable(t *testing.T) {
+	forEachNetworkingMode(t, defaultTestConfig(), func(t *testing.T, base config.Config) {
+		for _, tc := range []struct {
+			name     string
+			commands int
+			bytes    int64
+		}{
+			{"command count", 1, 0},
+			{"bytes", 0, 93}, // SET k v costs 40 + 3 + 2*(24 + 1).
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				cfg := aofConfig(base, filepath.Join(t.TempDir(), "tx.aof"))
+				cfg.MaxTransactionCommands = tc.commands
+				cfg.MaxTransactionBytes = tc.bytes
+				addr, stop, errCh := startTestServer(t, cfg)
+				defer stop()
+				conn, parser := dialClient(t, addr)
+				peer, other := dialClient(t, addr)
+				ok := protocol.SimpleString{Value: "OK"}
+				queued := protocol.SimpleString{Value: "QUEUED"}
+				limit := protocol.ErrorValue{Message: "ERR transaction queue limit exceeded"}
+				for _, end := range []string{"EXEC", "DISCARD"} {
+					assertCommandResponse(t, conn, parser, ok, "MULTI")
+					assertCommandResponse(t, conn, parser, queued, "SET", "k", "v")
+					assertCommandResponse(t, peer, other, ok, "MULTI")
+					assertCommandResponse(t, peer, other, queued, "SET", "p", "v")
+					assertCommandResponse(t, conn, parser, limit, "PING")
+					assertCommandResponse(t, conn, parser, queued, "SET", "z", "v")
+					assertCommandResponse(t, peer, other, protocol.Array{Elements: []protocol.Value{ok}}, "EXEC")
+					if end == "EXEC" {
+						assertCommandResponse(t, conn, parser, protocol.ErrorValue{Message: "EXECABORT Transaction discarded because of previous errors."}, end)
+					} else {
+						assertCommandResponse(t, conn, parser, ok, end)
+					}
+					for _, key := range []string{"k", "z"} {
+						assertCommandResponse(t, peer, other, protocol.BulkString{Null: true}, "GET", key)
+					}
+				}
+				assertCommandResponse(t, conn, parser, ok, "MULTI")
+				assertCommandResponse(t, conn, parser, queued, "SET", "n", "v")
+				assertCommandResponse(t, conn, parser, protocol.Array{Elements: []protocol.Value{ok}}, "EXEC")
+				closeTestResource(t, conn)
+				closeTestResource(t, peer)
+				stop()
+				waitForServerStop(t, errCh)
+				if got := liveKeysAfterStart(t, cfg, []string{"k", "z", "p", "n"}); len(got) != 2 || got[0] != "p" || got[1] != "n" {
+					t.Fatalf("surviving keys = %v, want [p n]", got)
+				}
+			})
+		}
+	})
+}
+
 func TestPersistenceCreatesFilesUnderTheLinkedDirectory(t *testing.T) {
 	forEachNetworkingMode(t, defaultTestConfig(), func(t *testing.T, base config.Config) {
 		for _, name := range []string{"new log", "seeded log", "shutdown snapshot"} {

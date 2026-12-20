@@ -1947,6 +1947,33 @@ func TestExecutorBLPop(t *testing.T) {
 	}
 }
 
+func TestOnlyAClientCommandCanInvalidateItsActiveQueue(t *testing.T) {
+	executor := newTestExecutor()
+	state := newTestClientState(executor, 1)
+	call := server.Call{Origin: record.OriginClient, Client: state}
+	reject := func(call server.Call) {
+		t.Helper()
+		if _, err := executor.Handle(context.Background(), call, protocol.Array{}); err == nil {
+			t.Fatal("accepted empty command")
+		}
+	}
+	reject(call)
+	if state.TransactionDirty() {
+		t.Fatal("marked a transaction dirty outside MULTI")
+	}
+	state.BeginTransaction()
+	state.EnqueueCommand("PING", nil)
+	reject(server.Call{Origin: record.OriginClient})
+	reject(server.Call{Origin: record.OriginReplay, Client: state})
+	if state.TransactionDirty() || len(state.TxQueue) != 1 {
+		t.Fatal("an invalid call changed the client queue")
+	}
+	reject(call)
+	if !state.TransactionDirty() || state.TxQueue != nil {
+		t.Fatal("invalid command left an executable queue")
+	}
+}
+
 func TestExecutorTransactions(t *testing.T) {
 	t.Run("MULTI queues commands until EXEC", func(t *testing.T) {
 		executor := newTestExecutor()

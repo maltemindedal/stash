@@ -64,6 +64,65 @@ func TestUnwatchClearsTheEarliestDeadline(t *testing.T) {
 	}
 }
 
+func TestTransactionBudgetCountsEmptyArgumentsAndReleasesEveryQueue(t *testing.T) {
+	// Two PING commands with an empty argument cost 2*(40 + 4 + 24).
+	for _, tc := range []struct {
+		name   string
+		finish func(*ClientState)
+	}{
+		{"exec", func(s *ClientState) { s.DrainTransaction() }},
+		{"discard", (*ClientState).ResetTransaction},
+		{"validation error", (*ClientState).MarkTransactionDirty},
+		{"disconnect", (*ClientState).Abandon},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := &ClientState{maxTransactionBytes: 136}
+			state.BeginTransaction()
+			for i := 0; i < 2; i++ {
+				if !state.EnqueueCommand("PING", [][]byte{{}}) {
+					t.Fatal("command within the limit was refused")
+				}
+			}
+			if state.txBytes != 136 || len(state.TxQueue) != 2 {
+				t.Fatalf("queue = %d bytes in %d commands", state.txBytes, len(state.TxQueue))
+			}
+			tc.finish(state)
+			if state.txBytes != 0 || state.TxQueue != nil {
+				t.Fatal("queue or accounting survived cleanup")
+			}
+		})
+	}
+}
+
+func TestAnOversizedFirstCommandInvalidatesAnEmptyTransaction(t *testing.T) {
+	state := &ClientState{maxTransactionBytes: 93}
+	state.BeginTransaction()
+	if state.EnqueueCommand("SET", [][]byte{[]byte("k"), []byte("vv")}) {
+		t.Fatal("accepted a command one byte larger than the entire budget")
+	}
+	if !state.TransactionDirty() || state.txBytes != 0 || state.TxQueue != nil {
+		t.Fatal("oversized first command left a usable or charged transaction")
+	}
+}
+
+func TestExceedingTheTransactionBudgetReleasesEarlierCommands(t *testing.T) {
+	state := &ClientState{maxTransactionBytes: 136}
+	state.BeginTransaction()
+	if !state.EnqueueCommand("PING", nil) {
+		t.Fatal("first command was refused")
+	}
+	// The second command puts the queue exactly one byte over budget.
+	if state.EnqueueCommand("SET", [][]byte{[]byte("k"), []byte("v")}) {
+		t.Fatal("over-budget command was accepted")
+	}
+	if !state.TransactionDirty() || state.txBytes != 0 || state.TxQueue != nil {
+		t.Fatal("limit breach did not release and invalidate the queue")
+	}
+	if !state.EnqueueCommand("PING", nil) || state.TxQueue != nil || state.txBytes != 0 {
+		t.Fatal("a later command should receive QUEUED without retaining arguments")
+	}
+}
+
 func TestClientStateTransactionLifecycle(t *testing.T) {
 	t.Run("BeginTransaction preserves watch invalidation and clears stale queue state", func(t *testing.T) {
 		state := &ClientState{ID: 1, Authenticated: true}

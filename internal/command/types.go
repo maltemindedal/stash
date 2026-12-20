@@ -343,7 +343,9 @@ func (e *Executor) maybeQueueRequest(request *Request) (bool, protocol.Value, er
 		return false, nil, err
 	}
 
-	state.EnqueueCommand(request.Name, request.Args)
+	if !state.EnqueueCommand(request.Name, request.Args) {
+		return false, nil, newRESPWrappedError("ERR", ErrTransactionLimit)
+	}
 	return true, protocol.SimpleString{Value: "QUEUED"}, nil
 }
 

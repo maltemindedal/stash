@@ -451,6 +451,49 @@ func TestServerHandlesStreamCommands(t *testing.T) {
 	}
 }
 
+func TestInvalidCommandFramesAbortTheWholeTransaction(t *testing.T) {
+	forEachNetworkingMode(t, defaultTestConfig(), func(t *testing.T, cfg config.Config) {
+		addr, stop, errCh := startTestServer(t, cfg)
+		defer func() {
+			stop()
+			waitForServerStop(t, errCh)
+		}()
+		conn, parser := dialClient(t, addr)
+		ok := protocol.SimpleString{Value: "OK"}
+		queued := protocol.SimpleString{Value: "QUEUED"}
+		for _, tc := range []struct {
+			name    string
+			frame   protocol.Value
+			message string
+		}{
+			{"empty command", protocol.Array{}, "ERR expected array with at least one element"},
+			{"null argument", protocol.Array{Elements: []protocol.Value{
+				protocol.BulkString{Data: []byte("SET")},
+				protocol.BulkString{Data: []byte("key")},
+				protocol.BulkString{Null: true},
+			}}, "ERR protocol: null bulk string cannot be coerced to bytes"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				assertCommandResponse(t, conn, parser, ok, "MULTI")
+				assertCommandResponse(t, conn, parser, queued, "SET", "before", "1")
+				if err := protocol.WriteValue(conn, tc.frame); err != nil {
+					t.Fatal(err)
+				}
+				got, err := parser.Parse()
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertValuesEqual(t, got, protocol.ErrorValue{Message: tc.message})
+				assertCommandResponse(t, conn, parser, queued, "SET", "after", "2")
+				assertCommandResponse(t, conn, parser, protocol.ErrorValue{Message: "EXECABORT Transaction discarded because of previous errors."}, "EXEC")
+				for _, key := range []string{"before", "after"} {
+					assertCommandResponse(t, conn, parser, protocol.BulkString{Null: true}, "GET", key)
+				}
+			})
+		}
+	})
+}
+
 func TestServerHandlesTransactionCommands(t *testing.T) {
 	cfg := defaultTestConfig()
 

@@ -28,6 +28,9 @@ type Config struct {
 	MaxClients           int
 	SlowlogLogSlowerThan time.Duration
 	EventLoop            bool
+	// Both transaction limits apply per client. Zero disables each independently.
+	MaxTransactionCommands int
+	MaxTransactionBytes    int64
 	// AllowOpenBind lets the server listen beyond loopback with no
 	// --requirepass; without it that combination is refused at startup.
 	AllowOpenBind bool
@@ -87,6 +90,8 @@ func parseFlags(fs *flag.FlagSet, args []string) (Config, error) {
 	fs.StringVar(&cfg.AOFPath, "aof", cfg.AOFPath, "optional path to an append-only file used for durable command logging")
 	fs.Int64Var(&cfg.MaxMemory, "maxmemory", cfg.MaxMemory, "approximate keyspace memory limit in bytes; 0 disables memory pressure eviction")
 	fs.IntVar(&cfg.MaxClients, "maxclients", cfg.MaxClients, "maximum number of concurrent client connections; 0 disables the limit")
+	fs.IntVar(&cfg.MaxTransactionCommands, "max-transaction-commands", cfg.MaxTransactionCommands, "maximum commands queued per MULTI; 0 disables the limit")
+	fs.Int64Var(&cfg.MaxTransactionBytes, "max-transaction-bytes", cfg.MaxTransactionBytes, "estimated byte limit per MULTI queue; 0 disables the limit")
 	fs.StringVar(&cfg.ReplicaOf, "replicaof", cfg.ReplicaOf, "optional master address in host:port form for replica mode")
 	fs.StringVar(&cfg.MasterAuth, "masterauth", cfg.MasterAuth, "optional password used by replica mode to AUTH against a protected master")
 	fs.StringVar(&cfg.RequirePass, "requirepass", cfg.RequirePass, "optional password required for AUTH-protected client commands")
@@ -129,6 +134,12 @@ func parseFlags(fs *flag.FlagSet, args []string) (Config, error) {
 	}
 	if cfg.AuthTimeout < 0 {
 		return Config{}, fmt.Errorf("invalid auth-timeout %v: expected a non-negative duration", cfg.AuthTimeout)
+	}
+	if cfg.MaxTransactionCommands < 0 {
+		return Config{}, fmt.Errorf("invalid max-transaction-commands %d: expected a non-negative count", cfg.MaxTransactionCommands)
+	}
+	if cfg.MaxTransactionBytes < 0 {
+		return Config{}, fmt.Errorf("invalid max-transaction-bytes %d: expected non-negative bytes", cfg.MaxTransactionBytes)
 	}
 	if cfg.MaxClients < 0 {
 		return Config{}, fmt.Errorf("invalid maxclients %d: expected a non-negative count", cfg.MaxClients)
