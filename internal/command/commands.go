@@ -36,6 +36,7 @@ func (e *Executor) handleWatch(ctx context.Context, request *Request) (protocol.
 		keys = append(keys, string(arg))
 	}
 	state.WatchKeys(keys...)
+	state.WatchUntil(e.store.WatchDeadline(keys))
 
 	return protocol.SimpleString{Value: "OK"}, nil
 }
@@ -133,7 +134,7 @@ func (e *Executor) handleExec(ctx context.Context, request *Request) (server.Exe
 		state.UnwatchAll()
 		return server.ExecuteResult{}, ErrExecAbortError()
 	}
-	if state.TransactionFailed() {
+	if state.TransactionFailed() || e.store.WatchExpired(state.WatchDeadline()) {
 		state.ResetTransaction()
 		state.UnwatchAll()
 		return server.SingleResponse(protocol.Array{Null: true}), nil

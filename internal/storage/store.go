@@ -922,7 +922,16 @@ func normalizeListIndex(length int, index int64) int {
 }
 
 func isExpired(value *ValueObject, now int64) bool {
-	return value != nil && value.ExpiresAt > 0 && now > value.ExpiresAt
+	return value != nil && deadlinePassed(value.ExpiresAt, now)
+}
+
+func deadlinePassed(deadline, now int64) bool {
+	return deadline > 0 && now > deadline
+}
+
+// WatchExpired checks the recorded deadline even after passive removal.
+func (s *Store) WatchExpired(deadline int64) bool {
+	return deadline != 0 && deadlinePassed(deadline, s.now())
 }
 
 // deadlineAfter returns the Unix-millis deadline value units of millisPerUnit

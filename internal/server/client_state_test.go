@@ -47,6 +47,23 @@ func newTestServer(t testing.TB, cfg config.Config, logger *slog.Logger, store *
 	return srv
 }
 
+func TestUnwatchClearsTheEarliestDeadline(t *testing.T) {
+	state := &ClientState{ID: 1}
+	state.SetWatchRegistry(NewWatchRegistry())
+	state.WatchKeys("first")
+	state.WatchUntil(30)
+	state.WatchKeys("second", "third")
+	state.WatchUntil(10)
+	state.WatchUntil(20)
+	if got := state.WatchDeadline(); got != 10 {
+		t.Fatalf("watch deadline = %d, want 10", got)
+	}
+	state.UnwatchAll()
+	if got := state.WatchDeadline(); got != 0 {
+		t.Fatalf("watch deadline after UNWATCH = %d, want 0", got)
+	}
+}
+
 func TestClientStateTransactionLifecycle(t *testing.T) {
 	t.Run("BeginTransaction preserves watch invalidation and clears stale queue state", func(t *testing.T) {
 		state := &ClientState{ID: 1, Authenticated: true}

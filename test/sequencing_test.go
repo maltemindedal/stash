@@ -51,6 +51,56 @@ func bulkText(t *testing.T, value protocol.Value) string {
 	return text
 }
 
+func TestWatchAbortsOnEmptyKeysAndUnobservedOrPassiveExpiry(t *testing.T) {
+	forEachNetworkingMode(t, defaultTestConfig(), func(t *testing.T, base config.Config) {
+		base.EvictionInterval = time.Hour
+		addr, stop, errCh := startTestServer(t, base)
+		defer func() {
+			stop()
+			waitForServerStop(t, errCh)
+		}()
+		writer, wp := dialClient(t, addr)
+		ok := protocol.SimpleString{Value: "OK"}
+		for _, tc := range []struct {
+			name, key string
+			passive   bool
+		}{
+			{name: "empty key", key: ""},
+			{name: "expiry before a sweep", key: "untouched"},
+			{name: "passive expiry", key: "read", passive: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				conn, parser := dialClient(t, addr)
+				deadline := time.Now().Add(time.Second).UnixMilli()
+				if tc.key == "" {
+					assertCommandResponse(t, writer, wp, ok, "SET", tc.key, "old")
+				} else {
+					assertCommandResponse(t, writer, wp, ok, "SET", tc.key, "old", "PXAT", strconv.FormatInt(deadline, 10))
+				}
+				assertCommandResponse(t, conn, parser, ok, "WATCH", "absent", tc.key)
+				assertCommandResponse(t, conn, parser, protocol.BulkString{Data: []byte("old")}, "GET", tc.key)
+				if tc.key == "" {
+					assertCommandResponse(t, writer, wp, ok, "SET", tc.key, "new")
+				} else {
+					for time.Now().UnixMilli() <= deadline {
+						time.Sleep(time.Until(time.UnixMilli(deadline + 1)))
+					}
+					if tc.passive {
+						assertCommandResponse(t, writer, wp, protocol.BulkString{Null: true}, "GET", tc.key)
+					}
+				}
+				assertCommandResponse(t, conn, parser, ok, "WATCH", "another")
+				assertCommandResponse(t, conn, parser, ok, "MULTI")
+				assertCommandResponse(t, conn, parser, protocol.SimpleString{Value: "QUEUED"}, "SET", "result", "bad")
+				assertCommandResponse(t, conn, parser, protocol.Array{Null: true}, "EXEC")
+				assertCommandResponse(t, conn, parser, protocol.BulkString{Null: true}, "GET", "result")
+				assertCommandResponse(t, conn, parser, ok, "MULTI")
+				assertCommandResponse(t, conn, parser, protocol.Array{Elements: []protocol.Value{}}, "EXEC")
+			})
+		}
+	})
+}
+
 func TestWatchedTransactionsLoseNoUpdates(t *testing.T) {
 	forEachNetworkingMode(t, defaultTestConfig(), func(t *testing.T, base config.Config) {
 		// The optimistic-locking pattern: WATCH, read, MULTI, write back, EXEC, and

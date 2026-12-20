@@ -70,6 +70,25 @@ func readKey[T any](s *Store, key string, fn func(value *ValueObject) (T, error)
 	return result, true, nil
 }
 
+// WatchDeadline reads only expiry metadata. WATCH must neither refresh an
+// access stamp nor remove an expired value ahead of a sweep. The caller
+// registers for changes first, so any concurrent write invalidates the watch.
+func (s *Store) WatchDeadline(keys []string) int64 {
+	now := s.now()
+	var earliest int64
+	for _, key := range keys {
+		shard := s.shardForKey(key)
+		shard.mu.RLock()
+		if v := shard.data[key]; v != nil && v.ExpiresAt > 0 && !isExpired(v, now) {
+			if earliest == 0 || v.ExpiresAt < earliest {
+				earliest = v.ExpiresAt
+			}
+		}
+		shard.mu.RUnlock()
+	}
+	return earliest
+}
+
 // anyKind is the want of a mutation that accepts a value of every kind, as DEL
 // does.
 const anyKind = kindCount
