@@ -74,7 +74,7 @@ func TestLoaderAcceptsSupportedVersions(t *testing.T) {
 }
 
 func TestLoaderRejectsInvalidHeaders(t *testing.T) {
-	for _, header := range []string{"REDIS9999", "REDISxxxx", "NOPE00011"} {
+	for _, header := range []string{"REDIS+011", "REDIS9999", "REDISxxxx", "NOPE00011"} {
 		payload := append([]byte(header), opcodeEOF)
 		payload = append(payload, make([]byte, 8)...)
 		if _, err := LoadReader(bytes.NewReader(payload), storage.NewStore()); !errors.Is(err, ErrInvalidHeader) {
@@ -435,5 +435,42 @@ func TestLoaderSkipsExplicitEpochExpiriesAndKeepsPersistentKeys(t *testing.T) {
 	stats, err := loadReaderAt(bytes.NewReader(payload), storage.NewStore(), func() int64 { return 0 })
 	if err != nil || stats != (Stats{LoadedKeys: 1, SkippedExpiredKeys: 2}) {
 		t.Fatalf("load at epoch = %+v, %v, want one loaded and two expired", stats, err)
+	}
+}
+
+func TestLoaderReadsWideLengthsWithinTheObjectLimit(t *testing.T) {
+	wide := func(n uint64) []byte { return binary.BigEndian.AppendUint64([]byte{0x81}, n) }
+	payload := buildRDBPayload(
+		append([]byte{opcodeSelectDB}, wide(0)...),
+		stringEntry(append(wide(1), 'k'), append(wide(1), 'v')),
+	)
+	store := storage.NewStore()
+	if _, err := LoadReader(bytes.NewReader(payload), store); err != nil {
+		t.Fatal(err)
+	}
+	assertStoredString(t, store, "k", "v")
+
+	payload = buildRDBPayload(stringEntry(rawString([]byte("k")), wide(1<<32)))
+	if _, err := LoadReader(bytes.NewReader(payload), storage.NewStore()); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("4 GiB length error = %v, want object limit", err)
+	}
+}
+
+func TestLoaderRejectsInvalidLengthMarkers(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{"encoded database", []byte{opcodeSelectDB, 0xc0}},
+		{"encoded main size", []byte{opcodeResizeDB, 0xc1, 0}},
+		{"encoded expiry size", []byte{opcodeResizeDB, 0, 0xc2}},
+		{"reserved width", []byte{opcodeSelectDB, 0x82, 0, 0, 0, 0}},
+		{"reserved string length", []byte{valueTypeString, 0xbf, 0, 0, 0, 1, 'k', 1, 'v'}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := LoadReader(bytes.NewReader(buildRDBPayload(tc.data)), storage.NewStore()); err == nil {
+				t.Fatal("LoadReader accepted an invalid length marker")
+			}
+		})
 	}
 }

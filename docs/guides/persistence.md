@@ -106,6 +106,8 @@ Stash writes a snapshot only during a **graceful** shutdown triggered by `SIGINT
 
 An explicit expiry of zero seconds or milliseconds means the key expired at the Unix epoch. Stash skips it during loading and leaves it out of any AOF seeded from the snapshot. Only an entry without an expiry marker is persistent.
 
+The header must be `REDIS` followed by four digits from `0001` through `0011`. Stash reads both 32-bit and 64-bit length fields, with the same 512 MiB object limit. It rejects reserved length prefixes and string encodings in numeric fields.
+
 Loading is stricter than writing. A snapshot write skips the keys it cannot encode and logs how many, because it can still enumerate them. A load cannot skip a value it cannot parse, so startup fails, rather than loading part of the file, when the file selects a database other than `0`, holds a non-string value, or uses an unsupported opcode.
 
 ## Repairing a corrupt append-only file

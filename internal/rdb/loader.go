@@ -27,7 +27,7 @@ const (
 
 	lengthEncoding6Bit  = 0x00
 	lengthEncoding14Bit = 0x01
-	lengthEncoding32Bit = 0x02
+	lengthEncodingWide  = 0x02
 	lengthEncodingEnc   = 0x03
 
 	stringEncodingInt8  = 0x00
@@ -37,7 +37,7 @@ const (
 )
 
 var (
-	// ErrInvalidHeader reports that the RDB file does not start with REDIS0011.
+	// ErrInvalidHeader reports that the RDB file does not declare a supported REDIS version.
 	ErrInvalidHeader = errors.New("rdb: invalid file header")
 	// ErrUnsupportedDB reports that the loader encountered a non-zero database selector.
 	ErrUnsupportedDB = errors.New("rdb: unsupported database selector")
@@ -145,8 +145,14 @@ func validateHeader(header []byte) error {
 	if len(header) != len(fileHeader) || string(header[:5]) != "REDIS" {
 		return fmt.Errorf("%w: got %q", ErrInvalidHeader, string(header))
 	}
-	version, err := strconv.Atoi(string(header[5:]))
-	if err != nil || version < 1 || version > rdbMaxSupportedVersion {
+	version := 0
+	for _, digit := range header[5:] {
+		if digit < '0' || digit > '9' {
+			return fmt.Errorf("%w: got %q", ErrInvalidHeader, header)
+		}
+		version = 10*version + int(digit-'0')
+	}
+	if version < 1 || version > rdbMaxSupportedVersion {
 		return fmt.Errorf("%w: unsupported version in %q", ErrInvalidHeader, string(header))
 	}
 
@@ -199,10 +205,10 @@ func (l *loader) skipAuxField() error {
 }
 
 func (l *loader) skipResizeDBMetadata() error {
-	if _, _, err := l.readLength(); err != nil {
+	if _, err := l.readPlainLength(); err != nil {
 		return fmt.Errorf("read RESIZEDB main hash size: %w", err)
 	}
-	if _, _, err := l.readLength(); err != nil {
+	if _, err := l.readPlainLength(); err != nil {
 		return fmt.Errorf("read RESIZEDB expiry hash size: %w", err)
 	}
 
@@ -210,7 +216,7 @@ func (l *loader) skipResizeDBMetadata() error {
 }
 
 func (l *loader) readDatabaseSelection() error {
-	dbIndex, _, err := l.readLength()
+	dbIndex, err := l.readPlainLength()
 	if err != nil {
 		return fmt.Errorf("read SELECTDB: %w", err)
 	}
@@ -293,6 +299,15 @@ func (l *loader) readByte() (byte, error) {
 	return value, nil
 }
 
+// readPlainLength rejects string encodings where the format requires a number.
+func (l *loader) readPlainLength() (uint64, error) {
+	length, encoded, err := l.readLength()
+	if encoded {
+		return 0, errors.New("rdb: string encoding in numeric length")
+	}
+	return length, err
+}
+
 func (l *loader) readLength() (uint64, bool, error) {
 	first, err := l.readByte()
 	if err != nil {
@@ -308,7 +323,17 @@ func (l *loader) readLength() (uint64, bool, error) {
 			return 0, false, err
 		}
 		return (uint64(first&0x3F) << 8) | uint64(second), false, nil
-	case lengthEncoding32Bit:
+	case lengthEncodingWide:
+		if first == 0x81 {
+			raw := make([]byte, 8)
+			if _, err := io.ReadFull(l.reader, raw); err != nil {
+				return 0, false, err
+			}
+			return binary.BigEndian.Uint64(raw), false, nil
+		}
+		if first != 0x80 {
+			return 0, false, fmt.Errorf("rdb: reserved length prefix 0x%X", first)
+		}
 		raw := make([]byte, 4)
 		if _, err := io.ReadFull(l.reader, raw); err != nil {
 			return 0, false, err
@@ -350,20 +375,14 @@ func (l *loader) readString() ([]byte, error) {
 		}
 		return []byte(strconv.FormatInt(int64(int32(value)), 10)), nil
 	case stringEncodingLZF:
-		compressedLength, compressedEncoded, err := l.readLength()
+		compressedLength, err := l.readPlainLength()
 		if err != nil {
 			return nil, fmt.Errorf("read LZF compressed length: %w", err)
 		}
-		if compressedEncoded {
-			return nil, errors.New("rdb: invalid encoded compressed length")
-		}
 
-		uncompressedLength, uncompressedEncoded, err := l.readLength()
+		uncompressedLength, err := l.readPlainLength()
 		if err != nil {
 			return nil, fmt.Errorf("read LZF uncompressed length: %w", err)
-		}
-		if uncompressedEncoded {
-			return nil, errors.New("rdb: invalid encoded uncompressed length")
 		}
 		if uncompressedLength > maxRDBObjectLength {
 			return nil, fmt.Errorf("rdb: LZF uncompressed length %d exceeds %d byte limit", uncompressedLength, maxRDBObjectLength)
