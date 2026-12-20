@@ -628,6 +628,53 @@ func TestRewriteSwapChecksAnOldFileThatFailedToCloseBeforeAppending(t *testing.T
 	}
 }
 
+func TestReopeningAfterARewriteRequiresTheInstalledFile(t *testing.T) {
+	for _, policy := range allPolicies {
+		for _, missing := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/missing %t", policy, missing), func(t *testing.T) {
+				writer, _, path := openFaultyWriter(t, policy)
+				mustAppend(t, writer, setCommand("a", "0"))
+				held := path + ".held"
+				other := setCommand("x", "0")
+				restore := fakeSeam(writer, &renameFile, func(from, to string) error {
+					if err := os.Rename(from, to); err != nil {
+						return err
+					}
+					if err := os.Rename(to, held); err != nil {
+						return err
+					}
+					if missing {
+						return nil
+					}
+					return os.WriteFile(to, other, 0o600)
+				})
+				temp := rewriteFile(t, path, setCommand("a", "1"))
+				completed, err := writer.finalizeRewrite(temp, temp.Name())
+				restore()
+				if completed || err == nil || writer.LastWriteOK() {
+					t.Fatalf("finalizeRewrite() = (%t, %v), want a failed reopen", completed, err)
+				}
+				if err := appendAndWrite(writer, setCommand("b", "2")); err == nil {
+					t.Fatal("append succeeded without the installed file")
+				}
+				got, err := os.ReadFile(path)
+				if missing {
+					if !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("read missing log: %v, want no file", err)
+					}
+				} else if err != nil || string(got) != string(other) {
+					t.Fatalf("unrelated log = %q, %v", got, err)
+				}
+				if err := os.Rename(held, path); err != nil {
+					t.Fatal(err)
+				}
+				mustAppend(t, writer, setCommand("c", "3"))
+				wantReplay(t, writer, path, keptUnder(policy, []string{"SET a 1", "SET b 2", "SET c 3"}, "SET b 2")...)
+			})
+		}
+	}
+}
+
 // TestWriterRetriesTheReopenARewriteSwapCouldNotDo covers a swap that renamed
 // the rewrite into place and then could not open it. The writer kept the closed
 // old file, so every later command failed until a restart. Here the reopen
