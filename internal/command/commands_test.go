@@ -1219,7 +1219,7 @@ func TestInfoPersistence(t *testing.T) {
 
 	t.Run("no server behind the executor reports no AOF and no failure", func(t *testing.T) {
 		text := info(t, newTestExecutor(), "persistence")
-		if want := "# Persistence\r\naof_enabled:0\r\naof_last_write_status:ok\r\naof_pending_resync:0\r\n"; text != want {
+		if want := "# Persistence\r\naof_enabled:0\r\naof_last_write_status:ok\r\naof_pending_resync:0\r\naof_pending_repair:0\r\naof_buffer_length:0\r\naof_rewrite_buffer_length:0\r\n"; text != want {
 			t.Fatalf("INFO persistence = %q, want %q", text, want)
 		}
 	})
@@ -1227,12 +1227,12 @@ func TestInfoPersistence(t *testing.T) {
 	t.Run("a failed AOF write is reported as err", func(t *testing.T) {
 		executor := newTestExecutorWith(func(s *server.Services) {
 			s.Stats = func() server.Stats {
-				return server.Stats{Role: "master", AOFEnabled: true, AOFLastWriteOK: false}
+				return server.Stats{Role: "master", AOFEnabled: true, AOFLastWriteOK: false, AOFBufferLength: 41, AOFRewriteBufferLength: 72}
 			}
 		})
 
 		text := info(t, executor, "persistence")
-		for _, want := range []string{"aof_enabled:1", "aof_last_write_status:err"} {
+		for _, want := range []string{"aof_enabled:1", "aof_last_write_status:err", "aof_buffer_length:41", "aof_rewrite_buffer_length:72"} {
 			if !strings.Contains(text, want) {
 				t.Fatalf("INFO persistence = %q, missing %q", text, want)
 			}

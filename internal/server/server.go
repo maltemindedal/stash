@@ -522,17 +522,21 @@ func (s *Server) ServerStats() Stats {
 	master := s.master.Info()
 
 	writer := s.aofWriter
+	pending, rewrite := writer.BufferLengths()
 	return Stats{
-		ConnectedClients:    s.registry.Count(),
-		MonitoringClients:   s.monitorRegistry.Count(),
-		CommandsProcessed:   s.commandsProcessed.Load(),
-		Role:                role,
-		MasterReplicationID: master.ReplicationID,
-		MasterOffset:        master.Offset,
-		ReplicaOffset:       s.link.Offset(),
-		Replicas:            master.Replicas,
-		AOFEnabled:          writer != nil,
-		AOFLastWriteOK:      writer.LastWriteOK(),
-		AOFResyncPending:    writer.ResyncPending(),
+		ConnectedClients:       s.registry.Count(),
+		MonitoringClients:      s.monitorRegistry.Count(),
+		CommandsProcessed:      s.commandsProcessed.Load(),
+		Role:                   role,
+		MasterReplicationID:    master.ReplicationID,
+		MasterOffset:           master.Offset,
+		ReplicaOffset:          s.link.Offset(),
+		Replicas:               master.Replicas,
+		AOFEnabled:             writer != nil,
+		AOFLastWriteOK:         writer.LastWriteOK(),
+		AOFResyncPending:       writer.ResyncPending(),
+		AOFRepairPending:       s.recorder.RepairPending(),
+		AOFBufferLength:        pending,
+		AOFRewriteBufferLength: rewrite,
 	}
 }

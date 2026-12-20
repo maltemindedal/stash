@@ -295,11 +295,17 @@ func TestWriterResumesAppendingAfterAFailedWrite(t *testing.T) {
 			if writer.LastWriteOK() {
 				t.Fatal("LastWriteOK() = true after a failed write")
 			}
+			if writer.RepairPending() != (policy == PolicyAlways) {
+				t.Fatalf("RepairPending() = %v, want only a withheld write to need repair", writer.RepairPending())
+			}
 
 			setFaults(writer, func() { faulty.failing = false })
 			mustAppend(t, writer, setCommand("c", "0"), setCommand("c", "1"), setCommand("c", "2"))
 			if !writer.LastWriteOK() {
 				t.Fatal("LastWriteOK() = false after later writes succeeded")
+			}
+			if writer.RepairPending() != (policy == PolicyAlways) {
+				t.Fatal("a later append must not clear a withheld write")
 			}
 			wantReplay(t, writer, path, keptUnder(policy, []string{"SET a 1", "SET b 2", "SET c 0", "SET c 1", "SET c 2"}, "SET b 2")...)
 		})
@@ -633,6 +639,12 @@ func TestRewriteKeepsTheCommandsAppendedWhileTheFileFails(t *testing.T) {
 			if !writer.LastWriteOK() {
 				t.Fatal("LastWriteOK() = false after the rewrite replaced the failing file")
 			}
+			if pending, rewrite := writer.BufferLengths(); pending != 0 || rewrite != 0 {
+				t.Fatalf("buffer lengths after replacement = %d, %d, want zero", pending, rewrite)
+			}
+			if writer.RepairPending() != (policy == PolicyAlways) {
+				t.Fatal("a rewrite that took its image before a withheld write cannot repair it")
+			}
 			mustAppend(t, writer, setCommand("c", "3"))
 			wantReplay(t, writer, path, keptUnder(policy, []string{"SET a 1", "SET b 2", "SET c 3"}, "SET b 2")...)
 		})
@@ -956,7 +968,17 @@ func TestWriterReleasesLargeBuffersAfterWithdrawalAndRewrite(t *testing.T) {
 				t.Fatalf("Append() = %v, want %v", err, wantErr)
 			}
 			setFaults(writer, func() { faulty.failing = false })
+			wantRewrite := int64(len(command))
+			if failed {
+				wantRewrite = 0
+			}
+			if pending, rewrite := writer.BufferLengths(); pending != 0 || rewrite != wantRewrite {
+				t.Fatalf("buffer lengths = %d, %d, want 0, %d", pending, rewrite, wantRewrite)
+			}
 			writer.clearRewriteState()
+			if _, rewrite := writer.BufferLengths(); rewrite != 0 {
+				t.Fatalf("rewrite bytes after cleanup = %d, want zero", rewrite)
+			}
 			if cap(writer.pending) > maxIdlePendingCap || writer.rewriteBuffer.Cap() > maxIdlePendingCap {
 				t.Fatalf("idle capacities: pending %d, rewrite %d", cap(writer.pending), writer.rewriteBuffer.Cap())
 			}
@@ -1297,4 +1319,60 @@ func TestAppendUnderAlwaysWithholdsWhenTheFsyncFails(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOnlyAnInstalledImageContainingTheWithheldWriteClearsRepair(t *testing.T) {
+	writer, faulty, path := openFaultyWriter(t, PolicyAlways)
+	store := storage.NewStore()
+	if err := store.Set(nil, "n", []byte("10"), 0); err != nil {
+		t.Fatal(err)
+	}
+	setFaults(writer, func() { faulty.failing = true })
+	if withheld, err := writer.Append(setCommand("n", "10")); !withheld || !errors.Is(err, errDiskFull) {
+		t.Fatalf("Append = (%t, %v), want a withheld write", withheld, err)
+	}
+
+	restore := fakeSeam(writer, &renameFile, func(string, string) error { return errSwapStep })
+	writer.runRewrite(context.Background(), store, false)
+	restore()
+	if !writer.RepairPending() {
+		t.Fatal("failed rename cleared repair")
+	}
+	writer.runRewrite(context.Background(), store, false)
+	if writer.RepairPending() {
+		t.Fatal("a fresh replacement did not clear repair")
+	}
+	wantReplay(t, writer, path, "SET n 10")
+}
+
+func TestBufferLengthsCountWholePendingFramesThroughPartialWrites(t *testing.T) {
+	writer, faulty, path := openFaultyWriter(t, PolicyNo)
+	first, second := setCommand("a", "1"), setCommand("b", "22")
+	setFaults(writer, func() {
+		writer.rewriteActive = true
+		faulty.failing = true
+	})
+	if err := appendAndWrite(writer, first); !errors.Is(err, errDiskFull) {
+		t.Fatalf("first write = %v, want disk full", err)
+	}
+	setFaults(writer, func() {
+		faulty.failing = false
+		faulty.writeLimit = len(first) + 1
+	})
+	if err := appendAndWrite(writer, second); !errors.Is(err, errDiskFull) {
+		t.Fatalf("partial write = %v, want disk full", err)
+	}
+	wantRewrite := int64(len(first) + len(second))
+	if pending, rewrite := writer.BufferLengths(); pending != int64(len(second)) || rewrite != wantRewrite {
+		t.Fatalf("buffer lengths = %d, %d, want %d, %d", pending, rewrite, len(second), wantRewrite)
+	}
+	setFaults(writer, func() { faulty.writeLimit = 0 })
+	if err := writer.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if pending, rewrite := writer.BufferLengths(); pending != 0 || rewrite != wantRewrite {
+		t.Fatalf("after retry = %d, %d, want 0, %d", pending, rewrite, wantRewrite)
+	}
+	writer.clearRewriteState()
+	wantReplay(t, writer, path, "SET a 1", "SET b 22")
 }

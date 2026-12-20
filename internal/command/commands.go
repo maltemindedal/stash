@@ -144,6 +144,14 @@ func (e *Executor) handleExec(ctx context.Context, request *Request) (server.Exe
 	// The queued commands run with the sequencer held exclusively; none of them
 	// may wait for another request (see Request.inTransaction).
 	queued := state.DrainTransaction()
+	if e.recorder.RepairPending() {
+		for _, command := range queued {
+			spec, _ := e.command(command.Name)
+			if spec.durable || command.Name == "BLPOP" {
+				return server.ExecuteResult{}, ErrPersistenceFailureError()
+			}
+		}
+	}
 	responses := make([]protocol.Value, 0, len(queued))
 	for _, queuedCommand := range queued {
 		queuedRequest := &Request{

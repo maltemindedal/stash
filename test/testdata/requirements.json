@@ -36,6 +36,12 @@
     "test": "TestCorruptRDBDoesNotSeedAnAppendOnlyFile"
   },
   {
+    "id": "REC-07",
+    "rule": "A withheld append under always blocks dependent client writes before execution",
+    "package": "test",
+    "test": "TestAWithheldWriteBlocksDependentClientWritesUntilRepair"
+  },
+  {
     "id": "FILE-01",
     "rule": "The AOF and snapshots have distinct destinations",
     "package": "internal/server",

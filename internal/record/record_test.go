@@ -443,3 +443,7 @@ func TestAddDeletesNamesAtMostKeysPerDeleteKeysInEachDel(t *testing.T) {
 		t.Fatalf("the DELs name %d keys, want %d", named, len(keys))
 	}
 }
+
+func (*firstByteLog) RepairPending() bool { return false }
+
+func (discardLog) RepairPending() bool { return false }

@@ -50,6 +50,8 @@ Current responsibilities:
 
 - replay RESP command streams on startup before the listener opens
 - append successful mutating commands in RESP form
+- publish the byte lengths of pending writes and the rewrite buffer independently so reading those counters never needs the writer lock
+- publish a pending repair under the writer lock whenever `always` withholds an append. A replacement clears it only if its image includes the change. The executor checks it after acquiring write ordering, including each blocking pop attempt and the whole queue under the exclusive transaction gate. Replication and background recovery can still proceed
 - apply `appendfsync` policies (`always`, `everysec`, `no`)
 - rewrite the current durable state in the background for `BGREWRITEAOF`: it takes a keyspace image from the store (`storage.Image`) and writes the image's recreation commands as RESP, without knowing a value kind, how a collection is split into commands, or how a TTL is written. A Replica asks for one after a full resync (`RequestRewrite`), which runs once more after a rewrite that was already in flight
 - write a keyspace image into a missing or empty file (`SeedFile`), or the file a symbolic link at the path leads to, by the same temp-file, fsync and rename steps as the rewrite

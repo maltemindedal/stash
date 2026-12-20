@@ -15,7 +15,7 @@ redis-cli -p 6379 INFO memory
 | `memory` | `used_memory`, `maxmemory`, Go heap stats, key counts per value kind |
 | `replication` | `role`, replication IDs and offsets, connected replicas |
 | `clients` | `connected_clients`, `monitoring_clients`, `total_commands_processed` |
-| `persistence` | `aof_enabled`, `aof_last_write_status`, `aof_pending_resync` |
+| `persistence` | `aof_enabled`, `aof_last_write_status`, `aof_pending_resync`, `aof_pending_repair`, `aof_buffer_length`, `aof_rewrite_buffer_length` |
 | `default` / `all` | All of the above |
 
 An unrecognized section name returns an error rather than an empty response.
@@ -27,11 +27,18 @@ An unrecognized section name returns an error rather than an empty response.
 aof_enabled:1
 aof_last_write_status:ok
 aof_pending_resync:0
+aof_pending_repair:0
+aof_buffer_length:0
+aof_rewrite_buffer_length:0
 ```
+
+`aof_buffer_length` counts bytes awaiting a complete file write, including the full frame that must be retried after a partial write. It falls as the file takes complete frames. A zero value does not imply a successful fsync. `aof_rewrite_buffer_length` counts bytes retained since the active rewrite took its snapshot. The same bytes can appear in both buffers. These are independent samples of payload sizes, excluding spare capacity and the snapshot itself. Both are zero when the AOF is disabled.
+
+Under `always`, `aof_pending_repair:1` means an applied change was withheld from the log. New durable client writes are blocked even if the latest I/O succeeded. Check the [repair procedure](persistence.md#watching-for-write-failures) before rebuilding the file from memory.
 
 On a replica, `aof_pending_resync` is `1` from the request to rewrite after a full resync until a rewrite installs the latest keyspace. A rewrite that fails before replacing the file leaves it set. Check the logs if it stays set and run `BGREWRITEAOF` once the disk is healthy. An append can succeed against the old history while the field is `1`. A value of `0` says nothing about a previous process or a directory sync failure. Check `aof_last_write_status` too.
 
-`aof_enabled` is `1` when `--aof` is set. `aof_last_write_status` is `err` from a failed write of the append-only file until a later write succeeds, and from a failed fsync until `BGREWRITEAOF` replaces the file. A `BGREWRITEAOF` whose old file fails to close and whose rename then fails also leaves it `err` until a later rewrite replaces the file, and a rewritten file whose directory cannot be synced leaves it `err` until a sync of the directory succeeds. It is `ok` otherwise (always `ok` without an AOF). [Watching for write failures](persistence.md#watching-for-write-failures) lists every case. Under `--appendfsync everysec` and `no` a command is acknowledged before it is on disk, so a full or failing disk does not fail the command; the failure appears only here and as a `WARN` in the log. Commands a failed write did not get into the file are kept in memory and written with a later write, and are lost if the process stops first. Alert on `err`. Under `--appendfsync always` a failed write or fsync is returned to the client as an error instead. The command stays applied in memory and is never sent to the replicas. It is also cut back out of the file, unless that cut fails too, in which case it stays in the file until a later cut succeeds. A later `BGREWRITEAOF` or a replica's full resync can still copy it from memory. After either failure that only `BGREWRITEAOF` clears, every write under `always` gets that error until a rewrite replaces the file, and while a rewritten file's directory cannot be synced every write gets it until a sync of the directory succeeds.
+`aof_enabled` is `1` when `--aof` is set. `aof_last_write_status` is `err` from a failed write of the append-only file until a later write succeeds, and from a failed fsync until `BGREWRITEAOF` replaces the file. A `BGREWRITEAOF` whose old file fails to close and whose rename then fails also leaves it `err` until a later rewrite replaces the file, and a rewritten file whose directory cannot be synced leaves it `err` until a sync of the directory succeeds. It is `ok` otherwise (always `ok` without an AOF). [Watching for write failures](persistence.md#watching-for-write-failures) lists every case. Under `--appendfsync everysec` and `no` a command is acknowledged before it is on disk, so a full or failing disk does not fail the command; the failure appears only here and as a `WARN` in the log. Commands a failed write did not get into the file are kept in memory and written with a later write, and are lost if the process stops first. Alert on `err`. Under `--appendfsync always` a failed write or fsync is returned to the client as an error instead. The command stays applied in memory and is never sent to the replicas. It is also cut back out of the file, unless that cut fails too, in which case it stays in the file until a later cut succeeds. A later `BGREWRITEAOF` or a replica's full resync can still copy it from memory. A later successful sync does not clear a pending repair.
 
 ### Reading the memory section
 

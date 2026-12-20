@@ -12,11 +12,12 @@ import (
 // accepts, as the real one must, since the Recorder may reuse the buffer it
 // passed.
 type Log struct {
-	mu       sync.Mutex
-	appends  int
-	payloads [][]byte
-	err      error
-	withhold bool
+	mu            sync.Mutex
+	appends       int
+	payloads      [][]byte
+	err           error
+	withhold      bool
+	repairPending bool
 }
 
 // Fail makes every later Append fail with err and report withhold, as the real
@@ -34,10 +35,20 @@ func (l *Log) Append(payload []byte) (withhold bool, err error) {
 	defer l.mu.Unlock()
 	l.appends++
 	if l.err != nil {
+		if l.withhold {
+			l.repairPending = true
+		}
 		return l.withhold, l.err
 	}
 	l.payloads = append(l.payloads, bytes.Clone(payload))
 	return false, nil
+}
+
+// RepairPending stays true after a withheld append even if Fail is reset.
+func (l *Log) RepairPending() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.repairPending
 }
 
 // Appends returns how many times Append was called, failed calls included.

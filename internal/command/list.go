@@ -97,6 +97,15 @@ func (e *Executor) handleBLPop(ctx context.Context, request *Request) (server.Ex
 			return server.ExecuteResult{}, server.ErrClientDisconnected
 		}
 
+		if !inTransaction && request.origin == record.OriginClient && e.recorder.RepairPending() {
+			release()
+			e.store.UnsubscribeListPush(key, waiter)
+			if woken {
+				e.store.PassListPushWake(key)
+			}
+			return server.ExecuteResult{}, ErrPersistenceFailureError()
+		}
+
 		value, ok, err := e.store.LeftPop(&request.effects, key)
 		if err != nil {
 			release()
