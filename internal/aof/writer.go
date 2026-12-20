@@ -119,6 +119,12 @@ type Writer struct {
 	// to the old history. INFO reads it without waiting for disk I/O.
 	resyncPending atomic.Bool
 
+	// An append withheld under always leaves a mutation only in memory.
+	// Publish the block before releasing the write stripes. A rewrite that
+	// already took its image will miss the mutation too.
+	repairPending      atomic.Bool
+	rewriteMissedWrite bool
+
 	// rewriteGuard, when set, is held across the snapshot a rewrite takes. See
 	// SetRewriteGuard.
 	rewriteGuard func() (release func())
@@ -229,6 +235,12 @@ func (w *Writer) LastWriteOK() bool {
 // old log. The last append can succeed while the log has the wrong base.
 func (w *Writer) ResyncPending() bool {
 	return w != nil && w.resyncPending.Load()
+}
+
+// RepairPending reports whether client writes must wait for a rewrite
+// that captures a mutation withheld under always.
+func (w *Writer) RepairPending() bool {
+	return w != nil && w.repairPending.Load()
 }
 
 // Append writes a payload under the file's fsync policy. Under always it
@@ -359,7 +371,7 @@ func (w *Writer) runRewrites(ctx context.Context, store *storage.Store, required
 	}
 }
 
-func (w *Writer) append(payload []byte, syncNow bool) error {
+func (w *Writer) append(payload []byte, syncNow bool) (err error) {
 	if w == nil || len(payload) == 0 {
 		return nil
 	}
@@ -368,6 +380,14 @@ func (w *Writer) append(payload []byte, syncNow bool) error {
 	defer w.mu.Unlock()
 	if w.closed {
 		return ErrClosed
+	}
+	if syncNow {
+		defer func() {
+			if err != nil {
+				w.repairPending.Store(true)
+				w.rewriteMissedWrite = w.rewriteActive
+			}
+		}()
 	}
 	if syncNow && w.syncFailed {
 		// A command taken back after the failed fsync may still be in the file
@@ -661,6 +681,7 @@ func (w *Writer) clearRewriteState() {
 
 func (w *Writer) clearRewriteStateLocked() {
 	w.rewriteActive = false
+	w.rewriteMissedWrite = false
 	if w.rewriteBuffer.Cap() > maxIdlePendingCap {
 		w.rewriteBuffer = bytes.Buffer{}
 	} else {
@@ -733,6 +754,7 @@ func (w *Writer) swapRewriteFileLocked(tempPath string, rewritten os.FileInfo) e
 		w.identity = rewritten
 		w.written, w.synced = rewritten.Size(), rewritten.Size()
 		w.syncFailed = false
+		w.repairPending.Store(w.rewriteMissedWrite)
 		w.dirUnsynced = replaceErr != nil
 	} else if closeErr != nil {
 		// A failed close reports a write the kernel could not finish, as a failed

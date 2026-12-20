@@ -114,6 +114,9 @@ func DeleteFrame(keys []string) protocol.Array {
 // propagated, which under appendfsync always is any failed write, flush or
 // fsync. It keeps no reference to payload after it returns.
 type Log interface {
+	// RepairPending must not wait for file I/O. It protects client writes
+	// from depending on an earlier write absent from the log.
+	RepairPending() bool
 	Append(payload []byte) (withhold bool, err error)
 }
 
@@ -192,6 +195,13 @@ func (r *Recorder) currentLog() Log {
 		return port.Log
 	}
 	return nil
+}
+
+// RepairPending is checked under the ordering of a client write, before
+// changing the store. A later successful append alone cannot repair a gap.
+func (r *Recorder) RepairPending() bool {
+	log := r.currentLog()
+	return log != nil && log.RepairPending()
 }
 
 // Records reports whether anything records writes at the moment, an

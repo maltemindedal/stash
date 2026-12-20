@@ -187,3 +187,5 @@ func setValues(t *testing.T, payload []byte) []string {
 	}
 	return values
 }
+
+func (*stripeCheckingLog) RepairPending() bool { return false }

@@ -290,6 +290,12 @@ func (e *Executor) executeRequestDetailed(ctx context.Context, request *Request,
 		}
 	}
 
+	// Ordinary writes hold their stripes here. EXEC checks the whole queue
+	// before running it, and BLPOP checks each attempt under its own stripe.
+	if spec.durable && !request.inTransaction && request.origin == record.OriginClient && e.recorder.RepairPending() {
+		return server.ExecuteResult{}, ErrPersistenceFailureError()
+	}
+
 	startedAt := time.Now()
 	if spec.detailed != nil {
 		result, err := spec.detailed(ctx, request)

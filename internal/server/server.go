@@ -534,5 +534,6 @@ func (s *Server) ServerStats() Stats {
 		AOFEnabled:          writer != nil,
 		AOFLastWriteOK:      writer.LastWriteOK(),
 		AOFResyncPending:    writer.ResyncPending(),
+		AOFRepairPending:    s.recorder.RepairPending(),
 	}
 }

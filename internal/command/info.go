@@ -125,6 +125,7 @@ func (e *Executor) appendInfoPersistence(buf *bytes.Buffer) {
 	appendInfoField(buf, "aof_enabled", boolToInt(stats.AOFEnabled))
 	appendInfoField(buf, "aof_last_write_status", status)
 	appendInfoField(buf, "aof_pending_resync", boolToInt(stats.AOFResyncPending))
+	appendInfoField(buf, "aof_pending_repair", boolToInt(stats.AOFRepairPending))
 }
 
 func boolToInt(value bool) int {

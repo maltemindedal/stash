@@ -18,6 +18,8 @@ import (
 	"github.com/maltemindedal/stash/internal/config"
 	stashlogger "github.com/maltemindedal/stash/internal/logger"
 	"github.com/maltemindedal/stash/internal/protocol"
+	"github.com/maltemindedal/stash/internal/record/recordtest"
+	"github.com/maltemindedal/stash/internal/server"
 	"github.com/maltemindedal/stash/internal/storage"
 )
 
@@ -1260,7 +1262,7 @@ func TestInfoPersistenceReportsTheAOF(t *testing.T) {
 
 		t.Run("with an append-only file", func(t *testing.T) {
 			text := infoPersistence(t, aofConfig(base, filepath.Join(t.TempDir(), "appendonly.aof")))
-			for _, want := range []string{"# Persistence", "aof_enabled:1", "aof_last_write_status:ok"} {
+			for _, want := range []string{"# Persistence", "aof_enabled:1", "aof_last_write_status:ok", "aof_pending_repair:0"} {
 				if !strings.Contains(text, want) {
 					t.Fatalf("INFO persistence = %q, missing %q", text, want)
 				}
@@ -1269,11 +1271,62 @@ func TestInfoPersistenceReportsTheAOF(t *testing.T) {
 
 		t.Run("without one", func(t *testing.T) {
 			text := infoPersistence(t, base)
-			for _, want := range []string{"# Persistence", "aof_enabled:0", "aof_last_write_status:ok"} {
+			for _, want := range []string{"# Persistence", "aof_enabled:0", "aof_last_write_status:ok", "aof_pending_repair:0"} {
 				if !strings.Contains(text, want) {
 					t.Fatalf("INFO persistence = %q, missing %q", text, want)
 				}
 			}
 		})
+	})
+}
+
+func TestAWithheldWriteBlocksDependentClientWritesUntilRepair(t *testing.T) {
+	forEachNetworkingMode(t, defaultTestConfig(), func(t *testing.T, cfg config.Config) {
+		log := &recordtest.Log{}
+		srv, err := server.New(cfg, stashlogger.New(cfg.LogLevel), storage.NewStore(), func(services server.Services) (server.CommandExecutor, error) {
+			services.Recorder.SetLog(log)
+			return newCommandExecutor(services)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		errCh := make(chan error, 1)
+		go func() { errCh <- srv.ListenAndServe(ctx) }()
+		defer func() {
+			cancel()
+			waitForServerStop(t, errCh)
+		}()
+		addr := waitForAddr(t, srv)
+		client, parser := dialClient(t, addr)
+		other, second := dialClient(t, addr)
+		ok := protocol.SimpleString{Value: "OK"}
+		failure := protocol.ErrorValue{Message: "ERR persistence failure"}
+		assertCommandResponse(t, client, parser, protocol.Integer{Value: 1}, "RPUSH", "q", "first")
+		assertCommandResponse(t, other, second, ok, "MULTI")
+		assertCommandResponse(t, other, second, protocol.SimpleString{Value: "QUEUED"}, "INCR", "n")
+
+		log.Fail(errors.New("disk full"), true)
+		assertCommandResponse(t, client, parser, failure, "SET", "n", "10")
+		// The disk works again, but the log lacks SET. An acknowledged INCR
+		// would return 11 here and recreate 1 on restart.
+		log.Fail(nil, false)
+		if got := infoFields(t, client, parser, "persistence")["aof_pending_repair"]; got != "1" {
+			t.Fatalf("aof_pending_repair = %q, want 1", got)
+		}
+		assertCommandResponse(t, client, parser, failure, "INCR", "n")
+		assertCommandResponse(t, other, second, failure, "EXEC")
+		assertCommandResponse(t, other, second, ok, "MULTI")
+		assertCommandResponse(t, other, second, protocol.SimpleString{Value: "QUEUED"}, "BLPOP", "q")
+		assertCommandResponse(t, other, second, failure, "EXEC")
+		assertCommandResponse(t, other, second, failure, "BLPOP", "q")
+		assertCommandResponse(t, other, second, ok, "MULTI")
+		assertCommandResponse(t, other, second, protocol.SimpleString{Value: "QUEUED"}, "GET", "n")
+		assertCommandResponse(t, other, second, protocol.Array{Elements: []protocol.Value{protocol.BulkString{Data: []byte("10")}}}, "EXEC")
+		assertCommandResponse(t, other, second, protocol.BulkString{Data: []byte("10")}, "GET", "n")
+		assertCommandResponse(t, client, parser, protocol.Array{Elements: []protocol.Value{protocol.BulkString{Data: []byte("first")}}}, "LRANGE", "q", "0", "-1")
+		if got := log.Appends(); got != 2 {
+			t.Fatalf("appends = %d, want the push and the failed SET only", got)
+		}
 	})
 }

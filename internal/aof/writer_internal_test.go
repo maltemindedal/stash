@@ -295,11 +295,17 @@ func TestWriterResumesAppendingAfterAFailedWrite(t *testing.T) {
 			if writer.LastWriteOK() {
 				t.Fatal("LastWriteOK() = true after a failed write")
 			}
+			if writer.RepairPending() != (policy == PolicyAlways) {
+				t.Fatalf("RepairPending() = %v, want only a withheld write to need repair", writer.RepairPending())
+			}
 
 			setFaults(writer, func() { faulty.failing = false })
 			mustAppend(t, writer, setCommand("c", "0"), setCommand("c", "1"), setCommand("c", "2"))
 			if !writer.LastWriteOK() {
 				t.Fatal("LastWriteOK() = false after later writes succeeded")
+			}
+			if writer.RepairPending() != (policy == PolicyAlways) {
+				t.Fatal("a later append must not clear a withheld write")
 			}
 			wantReplay(t, writer, path, keptUnder(policy, []string{"SET a 1", "SET b 2", "SET c 0", "SET c 1", "SET c 2"}, "SET b 2")...)
 		})
@@ -632,6 +638,9 @@ func TestRewriteKeepsTheCommandsAppendedWhileTheFileFails(t *testing.T) {
 			}
 			if !writer.LastWriteOK() {
 				t.Fatal("LastWriteOK() = false after the rewrite replaced the failing file")
+			}
+			if writer.RepairPending() != (policy == PolicyAlways) {
+				t.Fatal("a rewrite that took its image before a withheld write cannot repair it")
 			}
 			mustAppend(t, writer, setCommand("c", "3"))
 			wantReplay(t, writer, path, keptUnder(policy, []string{"SET a 1", "SET b 2", "SET c 3"}, "SET b 2")...)
@@ -1297,4 +1306,28 @@ func TestAppendUnderAlwaysWithholdsWhenTheFsyncFails(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOnlyAnInstalledImageContainingTheWithheldWriteClearsRepair(t *testing.T) {
+	writer, faulty, path := openFaultyWriter(t, PolicyAlways)
+	store := storage.NewStore()
+	if err := store.Set(nil, "n", []byte("10"), 0); err != nil {
+		t.Fatal(err)
+	}
+	setFaults(writer, func() { faulty.failing = true })
+	if withheld, err := writer.Append(setCommand("n", "10")); !withheld || !errors.Is(err, errDiskFull) {
+		t.Fatalf("Append = (%t, %v), want a withheld write", withheld, err)
+	}
+
+	restore := fakeSeam(writer, &renameFile, func(string, string) error { return errSwapStep })
+	writer.runRewrite(context.Background(), store, false)
+	restore()
+	if !writer.RepairPending() {
+		t.Fatal("failed rename cleared repair")
+	}
+	writer.runRewrite(context.Background(), store, false)
+	if writer.RepairPending() {
+		t.Fatal("a fresh replacement did not clear repair")
+	}
+	wantReplay(t, writer, path, "SET n 10")
 }
