@@ -151,6 +151,12 @@ func OpenWriter(ctx context.Context, path string, policy Policy, logger *slog.Lo
 			return nil, fmt.Errorf("aof: resolve %q: %w", path, err)
 		}
 		path = target
+		// A file fsync alone does not persist its directory entry. Retry on
+		// every open, since an earlier attempt may have left the file behind.
+		if err := syncDir(path); err != nil {
+			_ = file.Close()
+			return nil, fmt.Errorf("aof: sync directory on opening %q: %w", path, err)
+		}
 	}
 	writer := &Writer{
 		path:       path,

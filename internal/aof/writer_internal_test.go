@@ -80,6 +80,40 @@ func (f *faultyFile) Close() error {
 	return errCloseFails
 }
 
+func TestOpeningARegularLogSyncsTheTargetDirectoryBeforeServing(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "appendonly.aof")
+	original := syncDir
+	defer func() { syncDir = original }()
+	var synced string
+	syncDir = func(path string) error {
+		synced = path
+		return errSwapStep
+	}
+	for i := 1; i <= 2; i++ {
+		writer, err := OpenWriter(context.Background(), target, PolicyAlways, nil)
+		if writer != nil {
+			_ = writer.Close()
+			t.Fatalf("open %d returned a writer despite the directory failure", i)
+		}
+		if !errors.Is(err, errSwapStep) {
+			t.Fatalf("open %d = %v, want the directory failure", i, err)
+		}
+		want, err := filepath.EvalSymlinks(target)
+		if err != nil || synced != want {
+			t.Fatalf("synced %q, want %q (resolution error %v)", synced, want, err)
+		}
+		synced = ""
+	}
+	syncDir = original
+	writer, err := OpenWriter(context.Background(), target, PolicyAlways, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustAppend(t, writer, setCommand("key", "value"))
+	wantReplay(t, writer, target, "SET key value")
+}
+
 // openFaultyWriter opens a writer on a new append-only file and puts a
 // faultyFile, working for now, between the writer and that file.
 func openFaultyWriter(t *testing.T, policy Policy) (*Writer, *faultyFile, string) {

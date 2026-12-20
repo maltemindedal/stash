@@ -13,6 +13,8 @@ The AOF can represent all supported data types. See the [expiry and version note
 
 Give the AOF a dedicated path. Startup rejects an AOF that shares a file with `--rdb` or `--dump`, including the default `dump.rdb`. Otherwise shutdown could replace the command log with a string-only snapshot. You can still load and save the same RDB file. Use a private directory and stable paths throughout the run. The startup check cannot prevent another process changing links later. On Unix, `link/../new/store` creates `new` under the parent of the directory the link points to. Stash uses that same directory for temporary files and syncs it after a rename.
 
+On Unix, opening a regular AOF also syncs its resolved parent directory, including on retry after a failed start. Startup fails if that directory cannot be opened and synced. Provision the directory tree in advance for crash recovery. This step covers the immediate parent only. Windows skips directory sync.
+
 ## Enable the append-only file
 
 ```bash
