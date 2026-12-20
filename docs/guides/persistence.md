@@ -104,6 +104,14 @@ go run ./cmd/stash --dump ""
 
 Stash writes a snapshot only during a **graceful** shutdown triggered by `SIGINT` or `SIGTERM`. A second signal during shutdown ends the process at once, so it writes no snapshot either. A `SIGKILL` or crash produces no snapshot. Use `--aof` to recover commands from the log after a crash. The sync policy and disk health determine which commands reach stable storage.
 
+An explicit expiry of zero seconds or milliseconds means the key expired at the Unix epoch. Stash skips it during loading and leaves it out of any AOF seeded from the snapshot. Only an entry without an expiry marker is persistent.
+
+The header must be `REDIS` followed by four digits from `0001` through `0011`. Stash reads both 32-bit and 64-bit length fields, with the same 512 MiB object limit. It rejects reserved length prefixes and string encodings in numeric fields.
+
+Stash sizes the output buffer from the live string entries before encoding a snapshot. Expired values take no space in that buffer. The entries and encoded bytes still coexist in memory during encoding.
+
+New snapshots include a little-endian Redis CRC64 covering the header through the end marker. Versions 5 through 11 require all eight footer bytes. Earlier versions may omit the footer. An all-zero footer disables verification, including on snapshots from older Stash releases. A missing required footer or checksum mismatch stops startup before Stash listens or seeds an AOF. Restore a known good copy if verification fails.
+
 Loading is stricter than writing. A snapshot write skips the keys it cannot encode and logs how many, because it can still enumerate them. A load cannot skip a value it cannot parse, so startup fails, rather than loading part of the file, when the file selects a database other than `0`, holds a non-string value, or uses an unsupported opcode.
 
 ## Repairing a corrupt append-only file

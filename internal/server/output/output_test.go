@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"math"
 	"net"
 	"os"
@@ -1932,5 +1934,34 @@ func TestAReplicaOnARealSocketThatStopsReadingIsClosedByTheStallRule(t *testing.
 	waitForOutput(t, "the replica that reads nothing to be closed", func() bool { return out.Err() != nil })
 	if err := out.Err(); !errors.Is(err, ErrReplicaStalled) {
 		t.Fatalf("Err() = %v, want ErrReplicaStalled", err)
+	}
+}
+
+func TestFinishClosesTheSocketEvenWhenAnotherCloserIsStillLogging(t *testing.T) {
+	// Stop Close after it has notified waiters but before it closes the wire.
+	reader, writer := io.Pipe()
+	wire := newOutputWire()
+	out := NewBlocking(NewShared(), wire, slog.New(slog.NewTextHandler(writer, nil)))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		out.Close(ErrReplicaStalled)
+	}()
+	defer func() {
+		_ = reader.Close()
+		<-done
+	}()
+	within(t, "the first byte of the warning", func() {
+		if _, err := reader.Read(make([]byte, 1)); err != nil {
+			t.Errorf("reading warning: %v", err)
+		}
+	})
+
+	within(t, "Finish", out.Finish)
+	if !wire.isClosed() {
+		t.Fatal("Finish returned with the socket still open")
+	}
+	if !errors.Is(out.Err(), ErrReplicaStalled) {
+		t.Fatalf("Err() = %v, want the original stall error", out.Err())
 	}
 }

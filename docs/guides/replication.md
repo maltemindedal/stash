@@ -6,6 +6,8 @@ Stash uses a subset of the Redis replication handshake (`REPLCONF`, `PSYNC`). It
 
 > The full-resync snapshot uses the same RDB encoder as shutdown snapshots, so it carries only string keys from DB `0`. The handshake does not transfer existing hashes, lists, sets, sorted sets, or streams. The master logs how many keys it skipped. The live stream carries later collection changes except `XADD`. It cannot reconstruct missing entries.
 
+Before replacing its keyspace, a replica checks the [snapshot footer](persistence.md#configure-rdb-snapshots). A checksum failure leaves the existing keyspace intact and the replica retries the handshake.
+
 For example, run `RPUSH list one` before a replica attaches, then `RPUSH list two` and `WAIT 1 1000` on the same connection after it attaches. Even when the reply is 1, the master holds both elements and the replica has only `two`.
 
 Replicas also accept local writes and can evict keys independently under memory pressure. A replica applies its own `--maxmemory` limit before serving the new snapshot, so even a successful sync can leave it with fewer keys than the master. Reads may be stale while the link is down. On full resync, a replica invalidates local watches on all keys installed by the snapshot and live keys it removes. A key missing both before and after the swap does not abort a transaction. Keep the master authoritative and use a separate backup for recovery.

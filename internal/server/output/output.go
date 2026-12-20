@@ -561,6 +561,11 @@ func (o *Output) Finish() {
 	}
 	o.drain()
 	o.Close(nil)
+	// A concurrent Close can wake a waiter before reaching the socket.
+	// Finish owns teardown and must complete that close before returning.
+	if o.wire != nil {
+		o.closeWire()
+	}
 }
 
 // drain is Finish before it closes.
@@ -651,6 +656,10 @@ func (o *Output) Close(cause error) {
 		}
 		return
 	}
+	o.closeWire()
+}
+
+func (o *Output) closeWire() {
 	o.shutOnce.Do(func() {
 		if closer, ok := o.wire.(io.Closer); ok {
 			_ = closer.Close()

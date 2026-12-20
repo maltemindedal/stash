@@ -7,9 +7,11 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/maltemindedal/stash/internal/config"
 	stashlogger "github.com/maltemindedal/stash/internal/logger"
 	"github.com/maltemindedal/stash/internal/protocol"
 	"github.com/maltemindedal/stash/internal/rdb"
@@ -147,4 +149,47 @@ func encodeTestLength(length uint64) []byte {
 	raw[0] = 0x80
 	binary.BigEndian.PutUint32(raw[1:], uint32(length))
 	return raw
+}
+
+func TestEpochExpiredKeysStayAbsentAfterSeedingTheAppendOnlyFile(t *testing.T) {
+	forEachNetworkingMode(t, defaultTestConfig(), func(t *testing.T, cfg config.Config) {
+		cfg.RDBPath = writeTempRDBFile(t, buildTestRDB(
+			testExpiringMillisEntry(0, []byte("gone"), []byte("old")),
+			testStringEntry([]byte("live"), []byte("value")),
+		))
+		cfg.AOFPath = filepath.Join(t.TempDir(), "seed.aof")
+		check := func() {
+			t.Helper()
+			addr, stop, errCh := startTestServer(t, cfg)
+			defer func() {
+				stop()
+				waitForServerStop(t, errCh)
+			}()
+			conn, parser := dialClient(t, addr)
+			assertCommandResponse(t, conn, parser, protocol.BulkString{Null: true}, "GET", "gone")
+			assertCommandResponse(t, conn, parser, protocol.BulkString{Data: []byte("value")}, "GET", "live")
+		}
+		check()
+		cfg.RDBPath = ""
+		check()
+	})
+}
+
+func TestCorruptRDBDoesNotSeedAnAppendOnlyFile(t *testing.T) {
+	forEachNetworkingMode(t, defaultTestConfig(), func(t *testing.T, cfg config.Config) {
+		payload := buildTestRDB(testStringEntry([]byte("k"), []byte("v")))
+		payload[len(payload)-1] = 1
+		cfg.RDBPath = writeTempRDBFile(t, payload)
+		cfg.AOFPath = filepath.Join(t.TempDir(), "seed.aof")
+		srv := newServer(t, cfg, stashlogger.New(cfg.LogLevel), storage.NewStore())
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		err := srv.ListenAndServe(ctx)
+		if err == nil || !strings.Contains(err.Error(), "checksum") || srv.Addr() != "" {
+			t.Fatalf("startup = %v, address = %q, want checksum failure before listen", err, srv.Addr())
+		}
+		if _, err := os.Stat(cfg.AOFPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("stat AOF = %v, want no file", err)
+		}
+	})
 }

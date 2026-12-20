@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc64"
 	"io"
 	"os"
 	"strconv"
@@ -27,7 +28,7 @@ const (
 
 	lengthEncoding6Bit  = 0x00
 	lengthEncoding14Bit = 0x01
-	lengthEncoding32Bit = 0x02
+	lengthEncodingWide  = 0x02
 	lengthEncodingEnc   = 0x03
 
 	stringEncodingInt8  = 0x00
@@ -37,7 +38,7 @@ const (
 )
 
 var (
-	// ErrInvalidHeader reports that the RDB file does not start with REDIS0011.
+	// ErrInvalidHeader reports that the RDB file does not declare a supported REDIS version.
 	ErrInvalidHeader = errors.New("rdb: invalid file header")
 	// ErrUnsupportedDB reports that the loader encountered a non-zero database selector.
 	ErrUnsupportedDB = errors.New("rdb: unsupported database selector")
@@ -79,7 +80,8 @@ func LoadFile(path string, store *storage.Store) (stats Stats, err error) {
 	return stats, nil
 }
 
-// LoadReader loads an RDB payload from the provided reader into the store.
+// LoadReader streams an RDB into the store. Discard the destination on error:
+// the checksum is verified only after the last entry has been decoded.
 func LoadReader(reader io.Reader, store *storage.Store) (Stats, error) {
 	return loadReaderAt(reader, store, func() int64 { return time.Now().UnixMilli() })
 }
@@ -90,6 +92,8 @@ type loader struct {
 	nowMilli func() int64
 	stats    Stats
 	seenEOF  bool
+	version  int
+	checksum uint64
 }
 
 func loadReaderAt(reader io.Reader, store *storage.Store, nowMilli func() int64) (Stats, error) {
@@ -120,12 +124,15 @@ const rdbMaxSupportedVersion = 11
 
 func (l *loader) load() error {
 	header := make([]byte, len(fileHeader))
-	if _, err := io.ReadFull(l.reader, header); err != nil {
+	if err := l.readFull(header); err != nil {
 		return fmt.Errorf("read header: %w", err)
 	}
-	if err := validateHeader(header); err != nil {
+	version, err := parseHeader(header)
+	if err != nil {
 		return err
 	}
+
+	l.version = version
 
 	for !l.seenEOF {
 		marker, err := l.readByte()
@@ -141,16 +148,22 @@ func (l *loader) load() error {
 	return nil
 }
 
-func validateHeader(header []byte) error {
+func parseHeader(header []byte) (int, error) {
 	if len(header) != len(fileHeader) || string(header[:5]) != "REDIS" {
-		return fmt.Errorf("%w: got %q", ErrInvalidHeader, string(header))
+		return 0, fmt.Errorf("%w: got %q", ErrInvalidHeader, string(header))
 	}
-	version, err := strconv.Atoi(string(header[5:]))
-	if err != nil || version < 1 || version > rdbMaxSupportedVersion {
-		return fmt.Errorf("%w: unsupported version in %q", ErrInvalidHeader, string(header))
+	version := 0
+	for _, digit := range header[5:] {
+		if digit < '0' || digit > '9' {
+			return 0, fmt.Errorf("%w: got %q", ErrInvalidHeader, header)
+		}
+		version = 10*version + int(digit-'0')
+	}
+	if version < 1 || version > rdbMaxSupportedVersion {
+		return 0, fmt.Errorf("%w: unsupported version in %q", ErrInvalidHeader, string(header))
 	}
 
-	return nil
+	return version, nil
 }
 
 func (l *loader) processMarker(marker byte) error {
@@ -199,10 +212,10 @@ func (l *loader) skipAuxField() error {
 }
 
 func (l *loader) skipResizeDBMetadata() error {
-	if _, _, err := l.readLength(); err != nil {
+	if _, err := l.readPlainLength(); err != nil {
 		return fmt.Errorf("read RESIZEDB main hash size: %w", err)
 	}
-	if _, _, err := l.readLength(); err != nil {
+	if _, err := l.readPlainLength(); err != nil {
 		return fmt.Errorf("read RESIZEDB expiry hash size: %w", err)
 	}
 
@@ -210,7 +223,7 @@ func (l *loader) skipResizeDBMetadata() error {
 }
 
 func (l *loader) readDatabaseSelection() error {
-	dbIndex, _, err := l.readLength()
+	dbIndex, err := l.readPlainLength()
 	if err != nil {
 		return fmt.Errorf("read SELECTDB: %w", err)
 	}
@@ -227,7 +240,7 @@ func (l *loader) readExpiringEntry(opcodeName string, expiresAt int64) error {
 		return fmt.Errorf("read value type after %s: %w", opcodeName, err)
 	}
 
-	return l.readEntry(valueType, expiresAt)
+	return l.readEntry(valueType, expiresAt, true)
 }
 
 func (l *loader) consumeEOF() error {
@@ -244,7 +257,7 @@ func (l *loader) readValueMarker(marker byte) error {
 		return fmt.Errorf("%w: 0x%X", ErrUnsupportedOpcode, marker)
 	}
 
-	return l.readEntry(marker, 0)
+	return l.readEntry(marker, 0, false)
 }
 
 func validatedExpiryMillis(expiresAtMillis uint64) (int64, error) {
@@ -255,7 +268,7 @@ func validatedExpiryMillis(expiresAtMillis uint64) (int64, error) {
 	return int64(expiresAtMillis), nil
 }
 
-func (l *loader) readEntry(valueType byte, expiresAt int64) error {
+func (l *loader) readEntry(valueType byte, expiresAt int64, hasExpiry bool) error {
 	if valueType != valueTypeString {
 		return fmt.Errorf("%w: %d", ErrUnsupportedValueType, valueType)
 	}
@@ -269,7 +282,7 @@ func (l *loader) readEntry(valueType byte, expiresAt int64) error {
 		return fmt.Errorf("read string value: %w", err)
 	}
 
-	if expiresAt > 0 && expiresAt <= l.nowMilli() {
+	if hasExpiry && expiresAt <= l.nowMilli() {
 		l.stats.SkippedExpiredKeys++
 		return nil
 	}
@@ -284,13 +297,38 @@ func (l *loader) readEntry(valueType byte, expiresAt int64) error {
 	return nil
 }
 
+// CRC-64/REDIS uses the reflected Jones polynomial, starting and ending
+// without the complements applied by hash/crc64.Update.
+var redisCRC = crc64.MakeTable(0x95ac9329ac4bc9b5)
+
+// Checksum only consumed bytes. The buffered reader may already hold the footer.
+func (l *loader) readFull(dst []byte) error {
+	if _, err := io.ReadFull(l.reader, dst); err != nil {
+		return err
+	}
+	for _, b := range dst {
+		l.checksum = redisCRC[byte(l.checksum)^b] ^ (l.checksum >> 8)
+	}
+	return nil
+}
+
 func (l *loader) readByte() (byte, error) {
 	value, err := l.reader.ReadByte()
 	if err != nil {
 		return 0, err
 	}
 
+	l.checksum = redisCRC[byte(l.checksum)^value] ^ (l.checksum >> 8)
 	return value, nil
+}
+
+// readPlainLength rejects string encodings where the format requires a number.
+func (l *loader) readPlainLength() (uint64, error) {
+	length, encoded, err := l.readLength()
+	if encoded {
+		return 0, errors.New("rdb: string encoding in numeric length")
+	}
+	return length, err
 }
 
 func (l *loader) readLength() (uint64, bool, error) {
@@ -308,9 +346,19 @@ func (l *loader) readLength() (uint64, bool, error) {
 			return 0, false, err
 		}
 		return (uint64(first&0x3F) << 8) | uint64(second), false, nil
-	case lengthEncoding32Bit:
+	case lengthEncodingWide:
+		if first == 0x81 {
+			raw := make([]byte, 8)
+			if err := l.readFull(raw); err != nil {
+				return 0, false, err
+			}
+			return binary.BigEndian.Uint64(raw), false, nil
+		}
+		if first != 0x80 {
+			return 0, false, fmt.Errorf("rdb: reserved length prefix 0x%X", first)
+		}
 		raw := make([]byte, 4)
-		if _, err := io.ReadFull(l.reader, raw); err != nil {
+		if err := l.readFull(raw); err != nil {
 			return 0, false, err
 		}
 		return uint64(binary.BigEndian.Uint32(raw)), false, nil
@@ -350,20 +398,14 @@ func (l *loader) readString() ([]byte, error) {
 		}
 		return []byte(strconv.FormatInt(int64(int32(value)), 10)), nil
 	case stringEncodingLZF:
-		compressedLength, compressedEncoded, err := l.readLength()
+		compressedLength, err := l.readPlainLength()
 		if err != nil {
 			return nil, fmt.Errorf("read LZF compressed length: %w", err)
 		}
-		if compressedEncoded {
-			return nil, errors.New("rdb: invalid encoded compressed length")
-		}
 
-		uncompressedLength, uncompressedEncoded, err := l.readLength()
+		uncompressedLength, err := l.readPlainLength()
 		if err != nil {
 			return nil, fmt.Errorf("read LZF uncompressed length: %w", err)
-		}
-		if uncompressedEncoded {
-			return nil, errors.New("rdb: invalid encoded uncompressed length")
 		}
 		if uncompressedLength > maxRDBObjectLength {
 			return nil, fmt.Errorf("rdb: LZF uncompressed length %d exceeds %d byte limit", uncompressedLength, maxRDBObjectLength)
@@ -402,13 +444,13 @@ func (l *loader) readBytes(length uint64) ([]byte, error) {
 	}
 
 	buffer := make([]byte, min(length, rdbFirstAllocation))
-	if _, err := io.ReadFull(l.reader, buffer); err != nil {
+	if err := l.readFull(buffer); err != nil {
 		return nil, err
 	}
 	for uint64(len(buffer)) < length {
 		grown := make([]byte, min(length, 2*uint64(len(buffer))))
 		copy(grown, buffer)
-		if _, err := io.ReadFull(l.reader, grown[len(buffer):]); err != nil {
+		if err := l.readFull(grown[len(buffer):]); err != nil {
 			if errors.Is(err, io.EOF) {
 				// Some of the object was already read, so it was cut short;
 				// io.EOF would read as a clean end of input.
@@ -424,7 +466,7 @@ func (l *loader) readBytes(length uint64) ([]byte, error) {
 
 func (l *loader) readUint16LE() (uint16, error) {
 	raw := make([]byte, 2)
-	if _, err := io.ReadFull(l.reader, raw); err != nil {
+	if err := l.readFull(raw); err != nil {
 		return 0, err
 	}
 
@@ -433,7 +475,7 @@ func (l *loader) readUint16LE() (uint16, error) {
 
 func (l *loader) readUint32LE() (uint32, error) {
 	raw := make([]byte, 4)
-	if _, err := io.ReadFull(l.reader, raw); err != nil {
+	if err := l.readFull(raw); err != nil {
 		return 0, err
 	}
 
@@ -442,7 +484,7 @@ func (l *loader) readUint32LE() (uint32, error) {
 
 func (l *loader) readUint64LE() (uint64, error) {
 	raw := make([]byte, 8)
-	if _, err := io.ReadFull(l.reader, raw); err != nil {
+	if err := l.readFull(raw); err != nil {
 		return 0, err
 	}
 
@@ -450,17 +492,30 @@ func (l *loader) readUint64LE() (uint64, error) {
 }
 
 func (l *loader) consumeChecksum() error {
-	// Count what remains instead of buffering it: only 0 or 8 bytes are valid, and
-	// junk of any length must be reported without being held in memory.
-	remaining, err := io.Copy(io.Discard, l.reader)
+	var footer [8]byte
+	n, err := io.ReadFull(l.reader, footer[:])
+	if n == 0 && l.version < 5 && errors.Is(err, io.EOF) {
+		return nil
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return fmt.Errorf("rdb: invalid trailing checksum length %d", n)
+	}
 	if err != nil {
 		return fmt.Errorf("read trailing checksum: %w", err)
 	}
 
-	if remaining != 0 && remaining != 8 {
-		return fmt.Errorf("rdb: invalid trailing checksum length %d", remaining)
+	// Report trailing junk without buffering it.
+	extra, err := io.Copy(io.Discard, l.reader)
+	if err != nil {
+		return fmt.Errorf("read trailing checksum: %w", err)
 	}
-
+	if extra != 0 {
+		return fmt.Errorf("rdb: invalid trailing checksum length %d", int64(n)+extra)
+	}
+	// Redis and earlier Stash snapshots use zero for checksums disabled.
+	if want := binary.LittleEndian.Uint64(footer[:]); want != 0 && want != l.checksum {
+		return fmt.Errorf("rdb: checksum mismatch: stored %016x, computed %016x", want, l.checksum)
+	}
 	return nil
 }
 

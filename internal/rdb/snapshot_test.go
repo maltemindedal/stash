@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"syscall"
 	"testing"
 	"time"
@@ -303,5 +304,30 @@ func TestSnapshotSizeIsTheLengthBuildSnapshotEncodes(t *testing.T) {
 				t.Fatalf("SnapshotSize() allocates %v times, want 0", allocs)
 			}
 		})
+	}
+}
+
+func TestSnapshotEncodingKeepsAllocationsCloseToTheLivePayload(t *testing.T) {
+	// Many values bigger than the old per-key estimate forced repeated copies
+	// of the growing payload during full resync. Expired values need no room.
+	value := bytes.Repeat([]byte("v"), 1024)
+	const liveKeys = 4096
+	entries := make([]storage.StringSnapshotEntry, 0, liveKeys+1)
+	for i := 0; i < liveKeys; i++ {
+		entries = append(entries, storage.StringSnapshotEntry{Key: strconv.Itoa(i), Value: value})
+	}
+	liveSize := SnapshotSize(entries)
+	entries = append(entries, storage.StringSnapshotEntry{Key: "expired", Value: make([]byte, 8<<20), ExpiresAt: 1})
+	var payload []byte
+	var stats SnapshotStats
+	allocated := allocatedBy(func() {
+		payload, stats = BuildSnapshot(entries)
+	})
+	if len(payload) != liveSize || stats.WrittenKeys != len(entries)-1 || stats.SkippedExpiredKeys != 1 {
+		t.Fatalf("snapshot = %d bytes, %+v, want %d bytes and one expired key", len(payload), stats, liveSize)
+	}
+	t.Logf("%d bytes allocated for %d encoded", allocated, liveSize)
+	if allocated > 2*uint64(liveSize) {
+		t.Fatal("snapshot encoding allocated more than twice the live payload")
 	}
 }

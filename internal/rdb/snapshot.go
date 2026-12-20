@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc64"
 	"os"
 	"path/filepath"
 	"sort"
@@ -19,10 +20,14 @@ var syncDir = persistence.SyncParent
 var emptySnapshot = func() []byte {
 	payload := make([]byte, 0, len(fileHeader)+1+8)
 	payload = append(payload, fileHeader...)
-	payload = append(payload, opcodeEOF)
-	payload = append(payload, make([]byte, 8)...)
-	return payload
+	return finishSnapshot(payload)
 }()
+
+func finishSnapshot(payload []byte) []byte {
+	payload = append(payload, opcodeEOF)
+	sum := ^crc64.Update(^uint64(0), redisCRC, payload)
+	return binary.LittleEndian.AppendUint64(payload, sum)
+}
 
 var (
 	renameFile = os.Rename
@@ -48,24 +53,30 @@ func BuildSnapshot(entries []storage.StringSnapshotEntry) ([]byte, SnapshotStats
 	}
 
 	now := time.Now().UnixMilli()
-	sortedEntries := make([]storage.StringSnapshotEntry, len(entries))
-	copy(sortedEntries, entries)
-	sort.Slice(sortedEntries, func(i, j int) bool {
-		return sortedEntries[i].Key < sortedEntries[j].Key
-	})
-
-	payload := make([]byte, 0, len(fileHeader)+len(sortedEntries)*32+16)
-	payload = append(payload, fileHeader...)
-	payload = append(payload, opcodeSelectDB)
-	payload = appendLength(payload, 0)
-
+	// Size only the entries that survive expiry. Growing a large
+	// payload in steps copies most of it several times during a full resync.
+	sortedEntries := make([]storage.StringSnapshotEntry, 0, len(entries))
 	stats := SnapshotStats{}
-	for _, entry := range sortedEntries {
+	for _, entry := range entries {
 		if entry.ExpiresAt > 0 && entry.ExpiresAt <= now {
 			stats.SkippedExpiredKeys++
 			continue
 		}
+		sortedEntries = append(sortedEntries, entry)
+	}
+	if len(sortedEntries) == 0 {
+		return EmptySnapshot(), stats
+	}
+	sort.Slice(sortedEntries, func(i, j int) bool {
+		return sortedEntries[i].Key < sortedEntries[j].Key
+	})
 
+	payload := make([]byte, 0, SnapshotSize(sortedEntries))
+	payload = append(payload, fileHeader...)
+	payload = append(payload, opcodeSelectDB)
+	payload = appendLength(payload, 0)
+
+	for _, entry := range sortedEntries {
 		if entry.ExpiresAt > 0 {
 			payload = append(payload, opcodeExpireTimeMS)
 			payload = binary.LittleEndian.AppendUint64(payload, uint64(entry.ExpiresAt))
@@ -77,9 +88,7 @@ func BuildSnapshot(entries []storage.StringSnapshotEntry) ([]byte, SnapshotStats
 		stats.WrittenKeys++
 	}
 
-	payload = append(payload, opcodeEOF)
-	payload = append(payload, make([]byte, 8)...)
-	return payload, stats
+	return finishSnapshot(payload), stats
 }
 
 // SnapshotSize returns the length of the payload BuildSnapshot encodes from
