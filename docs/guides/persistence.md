@@ -46,7 +46,7 @@ Background append only file rewriting started
 
 The rewrite runs in the background. It snapshots live durable state, writes the smallest equivalent command stream, and atomically swaps the new file into place. Writes continue during the rewrite. A list, set, hash, or sorted set with more than 1,024 values is written as several commands, so the rewritten file stays loadable however large the collection grows.
 
-A replica rewrites its file on its own after every full resync, because the resync replaces the dataset the file describes. See [A replica with an append-only file](replication.md#a-replica-with-an-append-only-file).
+A replica rewrites its file on its own after every full resync, because the resync replaces the dataset the file describes. The rewrite takes its snapshot after the replica has enforced its local memory limit. See [A replica with an append-only file](replication.md#a-replica-with-an-append-only-file).
 
 ## Understand the AOF/RDB precedence
 
@@ -135,7 +135,7 @@ Under `always` Stash waits for the write and sync before reporting success. A co
 
 After a persistence error or a lost reply, check the current state before retrying. Repeating an `INCR` or a list push can apply it twice. Even when `EXEC` isolates commands from other clients, it logs them individually. A crash can leave just the first few commands on disk.
 
-The same rules cover the writes Stash makes on its own. Under `always`, the `DEL` of a key that expired or was evicted to make room is sent to the replicas only once it is in the file; if it cannot be appended, the key is gone from memory, but the file and the replicas still hold it. Under `everysec` and `no` the `DEL` is sent whatever the disk does. When a client's write removed the key, by making room for itself or by the sweep it ran first, the `DEL` is appended with the write's own command, after it: under `always`, if either cannot be made durable, the client gets `ERR persistence failure` and neither reaches the replicas. On a replica with an append-only file, a command from the master that cannot be appended, under any policy, ends the link to the master; the replica reconnects and synchronises again from the start.
+The same rules cover the writes Stash makes on its own. An eviction of the empty-string key is recorded just like any other eviction, including during startup. Under `always`, the `DEL` of a key that expired or was evicted to make room is sent to the replicas only once it is in the file; if it cannot be appended, the key is gone from memory, but the file and the replicas still hold it. Under `everysec` and `no` the `DEL` is sent whatever the disk does. When a client's write removed the key, by making room for itself or by the sweep it ran first, the `DEL` is appended with the write's own command, after it: under `always`, if either cannot be made durable, the client gets `ERR persistence failure` and neither reaches the replicas. On a replica with an append-only file, a command from the master that cannot be appended, under any policy, ends the link to the master; the replica reconnects and synchronises again from the start.
 
 A failed fsync cannot be retried the way a failed write is. The kernel may already have dropped the data it could not write, and a later fsync can succeed without it, so no later success shows that the file is whole. Once the disk is healthy again, run `BGREWRITEAOF`: the rewritten file is built from memory.
 

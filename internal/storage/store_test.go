@@ -1436,7 +1436,9 @@ func TestStoreKeyStatsRecalculatesAfterReplaceWith(t *testing.T) {
 		t.Fatalf("SAdd() error = %v", err)
 	}
 
-	store.ReplaceWith(nil, replacement)
+	if err := store.ReplaceWith(nil, replacement); err != nil {
+		t.Fatal(err)
+	}
 
 	assertKeyStats(t, store, 2, map[ValueKind]int{
 		ValueKindList: 1,

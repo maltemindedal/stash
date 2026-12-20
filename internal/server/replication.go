@@ -114,11 +114,15 @@ func (r replicaStore) Replace(snapshot []byte) error {
 	}
 
 	// The swap is a Background unit: no write is halfway to the log while the
-	// keyspace changes under it, and the DEL of the keys the new keyspace
-	// held past their TTL is recorded. The Recorder logs an append that fails.
+	// keyspace changes under it. The Recorder records DEL for expired or
+	// evicted keys and logs any append failure.
+	var limitErr error
 	_ = s.executor.RunBackgroundUnit(func(changes storage.Changes) {
-		s.store.ReplaceWith(changes, snapshotStore)
+		limitErr = s.store.ReplaceWith(changes, snapshotStore)
 	})
+	if limitErr != nil {
+		return fmt.Errorf("server: enforce maxmemory on full resync: %w", limitErr)
+	}
 	s.logger.Info(
 		"applied full resync snapshot",
 		"snapshot_size_bytes", len(snapshot),

@@ -69,13 +69,17 @@ func (s *Store) EnforceMaxMemory(changes Changes) error {
 	s.writeLockAllShards()
 	defer s.writeUnlockAllShardsAndReport(changes)
 
-	limit := s.maxMemory.Load()
-	s.recalculateUsedMemoryLocked(s.now())
-	if s.usedMemory.Load() <= limit {
+	return s.enforceMaxMemoryLocked(s.now())
+}
+
+// Both startup and full resync start with a complete keyspace. No key is
+// protected while making it fit. The caller holds all shard write locks.
+func (s *Store) enforceMaxMemoryLocked(now int64) error {
+	if !s.maxMemoryEnabled() {
 		return nil
 	}
-
-	return s.evictUntilMemoryAtOrBelowLocked(limit, nil)
+	s.recalculateUsedMemoryLocked(now)
+	return s.evictUntilMemoryAtOrBelowLocked(s.maxMemory.Load(), nil)
 }
 
 func (s *Store) approximateValueObjectSize(key string, value *ValueObject) int64 {
@@ -195,8 +199,8 @@ func (s *Store) ensureMemoryAvailableLocked(delta int64, protected map[string]st
 // holds every shard write lock.
 func (s *Store) evictUntilMemoryAtOrBelowLocked(targetUsed int64, protected map[string]struct{}) error {
 	for s.usedMemory.Load() > targetUsed {
-		candidate := s.findStalestCandidateLocked(protected)
-		if candidate == "" {
+		candidate, found := s.findStalestCandidateLocked(protected)
+		if !found {
 			break
 		}
 
@@ -212,10 +216,12 @@ func (s *Store) evictUntilMemoryAtOrBelowLocked(targetUsed int64, protected map[
 	return nil
 }
 
-func (s *Store) findStalestCandidateLocked(protected map[string]struct{}) string {
+// An empty string is a valid key. Only the boolean signals no candidate.
+func (s *Store) findStalestCandidateLocked(protected map[string]struct{}) (string, bool) {
 	sampled := s.sampleKeysLocked(s.memoryEvictionSampleSize)
-	stalestKey := ""
-	stalestAt := maxInt64Value
+	var stalestKey string
+	var stalestAt int64
+	var found bool
 	for _, key := range sampled {
 		if _, blocked := protected[key]; blocked {
 			continue
@@ -225,13 +231,14 @@ func (s *Store) findStalestCandidateLocked(protected map[string]struct{}) string
 			continue
 		}
 		accessedAt := value.lastAccessed()
-		if accessedAt < stalestAt {
+		if !found || accessedAt < stalestAt {
+			found = true
 			stalestAt = accessedAt
 			stalestKey = key
 		}
 	}
-	if stalestKey != "" {
-		return stalestKey
+	if found {
+		return stalestKey, true
 	}
 
 	for i := range s.shards {
@@ -240,14 +247,15 @@ func (s *Store) findStalestCandidateLocked(protected map[string]struct{}) string
 				continue
 			}
 			accessedAt := value.lastAccessed()
-			if accessedAt < stalestAt {
+			if !found || accessedAt < stalestAt {
+				found = true
 				stalestAt = accessedAt
 				stalestKey = key
 			}
 		}
 	}
 
-	return stalestKey
+	return stalestKey, found
 }
 
 // protectedMemoryLocked returns the memory held by the protected keys, which
