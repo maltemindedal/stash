@@ -129,3 +129,26 @@ Pull requests and pushes to main run the full verification helper on Linux with 
 Stash has no module dependencies, so the moving parts are the Go toolchain and the GitHub Actions in `.github/workflows/`. Actions are pinned to commit SHAs; Dependabot proposes bumps weekly, holding back new releases for its default cooldown. A weekly workflow runs `govulncheck` against the latest stable Go. Run it locally with `go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...`.
 
 Two more tools are pinned outside `go.mod`, both to versions at least a week old when chosen (the rule in PR #36's dependency table): `golangci-lint` at the version `.github/workflows/ci.yml` names, and `benchstat`, which `scripts/bench.sh` runs as `golang.org/x/perf/cmd/benchstat@v0.0.0-20260929162123-406019bb8b68` (golang.org/x/perf has no tags, so this is a pseudo-version; the script's `benchstat_version` is the one place to bump it, together with this line).
+
+### Adding a command
+
+1. Register it in `commandSpecs` in `internal/command/types.go`. Set `validate` (a test requires it; handlers then skip their own arity checks). For a write, set `propagates`/`durable` and `keys`: left unset, the write is ordered against every other write. Set `shrinks` on a write that can only remove bytes (a pop, `DEL`): left unset, the write is ordered against every other write while maxmemory is set, because it may evict keys in any stripe. Set `rewriteFrame` when the logged frame must be deterministic (SET's relative EX becomes PXAT, XADD `*` becomes the generated ID).
+2. Put the handler in its family file (`list.go`, `geo.go`, `hashset.go`, ..., otherwise `commands.go`) and the storage operation in `internal/storage/<kind>.go`. The handler passes `&request.effects` to every Store write as its `storage.Changes`: that invalidates `WATCH` and records the `DEL` of the keys the write evicted or swept, so a handler does neither. A mutation that can succeed without changing its key returns `errUnchanged` with its result, and the table in `internal/command/watch_test.go` gets a row for the command.
+3. A blocking command is classified by name in `sequenceModeFor` (`sequencer.go`) and returns `blockingNotSupportedError` in event-loop mode, as BLPOP and WAIT do.
+4. A new value kind is a type in `internal/storage/<kind>.go` that implements `kindValue`, and whose image recreates it with commands the AOF loader replays. Add its `kindID` and its name to `kindNames` in `storage/kind.go`, a fixture to the kind contract tests in `storage` (`kindFixtures` and the emptied-value table in `kind_contract_test.go`), and a key to `TestRewrittenAppendOnlyFileReplaysToTheSameKeyspace` in `aof`. The compiler enforces the rest, and INFO lists it from `storage.ValueKinds()`: add its `key_count_*` field to `docs/guides/observability.md`.
+5. Add the row to `docs/reference/commands.md`; a new family also goes in README.md's feature sentence and the `internal/command` section of `docs/architecture/overview.md`.
+
+## Docs
+
+The code is the source of truth: when docs and behavior disagree, fix the docs. Update the doc named below in the same commit as the code it describes.
+
+- Adding or changing a command or modifier: `docs/reference/commands.md` (syntax, Replicated, Durable, deviations from Redis).
+- Adding or changing a flag in `internal/config/config.go`: `docs/reference/configuration.md`.
+- Changing INFO fields (`internal/command/info.go`), SLOWLOG or MONITOR output: `docs/guides/observability.md`.
+- Touching `internal/aof`, `internal/rdb` or startup loading: `docs/guides/persistence.md`. The error in `internal/server/aof.go` cites its heading "Repairing a corrupt append-only file"; the test checks only the file name, so keep the two in step by hand.
+- Touching replication, auth or bind behavior: `docs/guides/replication.md`, `docs/guides/securing-a-server.md`.
+- Touching `internal/server`, `internal/replication`, the sequencer, or storage locking: `docs/architecture/overview.md`.
+- Proposing a feature: README.md "Current boundaries" first; the gaps listed there are deliberate.
+- Recovery, ordering and transaction changes: follow [Recovery contracts](docs/architecture/recovery-contracts.md) and keep the IDs in `test/testdata/requirements.json` stable.
+- Durability, performance or security work: PR #36's body (`gh pr view 36`) records decisions D1 to D20, the deferred list, and "Measured and rejected (do not redo)".
+- Adding a doc: give it a row in `docs/README.md`.
